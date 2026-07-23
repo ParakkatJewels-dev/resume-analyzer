@@ -92,6 +92,10 @@ services:
         sync: false
 
       # NOT set on purpose:
+      #   KEEPALIVE     the self-pinger (backend/keepalive.js) turns itself on
+      #                 automatically here using RENDER_EXTERNAL_URL, keeping
+      #                 the free-tier instance from spinning down. Set
+      #                 KEEPALIVE=false to let it sleep when idle instead.
       #   PORT          Render injects it; the server reads process.env.PORT.
       #   DATABASE_URL  only needed locally for `npm run db:migrate`.
       #   ADMIN_*       only read by `npm run seed:admin`, never at runtime —

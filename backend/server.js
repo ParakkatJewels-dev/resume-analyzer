@@ -251,7 +251,12 @@ const PORT = process.env.PORT || 5000;
 // the async EADDRINUSE surfaces — without this handler the process prints
 // "Server running" and then exits 0 having never served a request.
 const server = app.listen(PORT, () => {
-  if (server.address()) console.log(`Server running on port ${PORT}`);
+  if (server.address()) {
+    console.log(`Server running on port ${PORT}`);
+    // Self-ping to dodge Render free-tier spin-down (no-op outside Render
+    // unless KEEPALIVE_URL is set — see keepalive.js).
+    require('./keepalive').start();
+  }
 });
 server.on('error', (err) => {
   if (err.code === 'EADDRINUSE') {
