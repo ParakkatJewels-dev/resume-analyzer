@@ -460,10 +460,10 @@ const CareerApply = () => {
               </span>
             </Link>
             <div className="flex items-center space-x-3.5">
-              <Link to="/portal/dashboard" className="text-[9px] tracking-[0.15em] text-[#c5a880] hover:text-[#1c1c1c] dark:hover:text-white uppercase font-semibold transition-colors duration-200 hidden sm:inline-block">
+              <Link to="/portal/dashboard" className="text-[9px] tracking-[0.15em] text-[#c5a880] hover:text-[#1c1c1c] dark:hover:text-white uppercase font-semibold transition-colors duration-200">
                 My Applications
               </Link>
-              <span className="text-slate-200 dark:text-slate-800 hidden sm:inline-block">|</span>
+              <span className="text-slate-200 dark:text-slate-800">|</span>
               <Link to="/login" className="text-[9px] tracking-[0.15em] text-[#c5a880] hover:text-[#c5a880] uppercase font-semibold transition-colors duration-200">
                 Login
               </Link>

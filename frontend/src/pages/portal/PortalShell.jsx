@@ -28,7 +28,10 @@ const PortalShell = ({ children, wide = false }) => {
               </span>
             </Link>
             <div className="flex items-center gap-4">
-              <Link to="/careers" className="text-[9px] tracking-[0.15em] text-slate-500 hover:text-[#c5a880] uppercase font-semibold hidden sm:inline-flex items-center gap-1">
+              {/* Signed-in mobile users reach Jobs/Applications/Profile via the
+                  bottom nav pill; anonymous mobile users have no bottom nav, so
+                  Browse Jobs must stay visible in the header for them. */}
+              <Link to="/careers" className={`text-[9px] tracking-[0.15em] text-slate-500 hover:text-[#c5a880] uppercase font-semibold items-center gap-1 ${applicant ? 'hidden sm:inline-flex' : 'inline-flex'}`}>
                 <Briefcase size={11} /> Browse Jobs
               </Link>
               {applicant ? (
