@@ -246,6 +246,22 @@ app.use((err, req, res, next) => {
 
 const PORT = process.env.PORT || 5000;
 
-app.listen(PORT, () => {
-  console.log(`Server running on port ${PORT}`);
+// A failed bind must be LOUD. On macOS, AirPlay Receiver squats on port 5000,
+// and on recent Node the listen callback can fire (with a null address) before
+// the async EADDRINUSE surfaces — without this handler the process prints
+// "Server running" and then exits 0 having never served a request.
+const server = app.listen(PORT, () => {
+  if (server.address()) console.log(`Server running on port ${PORT}`);
+});
+server.on('error', (err) => {
+  if (err.code === 'EADDRINUSE') {
+    console.error(
+      `FATAL: port ${PORT} is already in use. On macOS, AirPlay Receiver claims port 5000 ` +
+      '(System Settings → General → AirDrop & Handoff → AirPlay Receiver). ' +
+      'Free the port or change PORT in backend/.env.'
+    );
+  } else {
+    console.error('FATAL: server failed to start:', err);
+  }
+  process.exit(1);
 });
