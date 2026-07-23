@@ -2,11 +2,13 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useApplicantAuth } from '../context/ApplicantAuthContext';
+import usePageTitle from '../hooks/usePageTitle';
 import api, { API_ORIGIN } from '../services/api';
 import { Mail, Lock, Loader2, ArrowRight, CheckCircle2, ChevronLeft } from 'lucide-react';
 import PortalShell from './portal/PortalShell';
 
 const Login = () => {
+  usePageTitle('Sign In — Parakkat Jewels Careers');
   // Shared sign-in for BOTH staff and candidates. The backend /auth/signin
   // decides which store the credentials belong to and returns a `type`; we
   // persist into the matching identity context and route accordingly. The two

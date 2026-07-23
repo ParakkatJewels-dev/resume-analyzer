@@ -1,5 +1,5 @@
 import React from 'react';
-import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { UploadProvider } from './context/UploadContext';
@@ -39,6 +39,7 @@ import { Loader2 } from 'lucide-react';
 // Route lock component to guard private dashboard panels
 const ProtectedRoute = ({ children }) => {
   const { user, loading } = useAuth();
+  const location = useLocation();
 
   if (loading) {
     return (
@@ -50,7 +51,10 @@ const ProtectedRoute = ({ children }) => {
   }
 
   if (!user) {
-    return <Navigate to="/login" replace />;
+    // An anonymous visitor on the bare domain is a candidate, not staff — land
+    // them on the public job board. Deep links into the dashboard (bookmarks,
+    // expired staff sessions) still go to the sign-in page.
+    return <Navigate to={location.pathname === '/' ? '/careers' : '/login'} replace />;
   }
 
   return children;

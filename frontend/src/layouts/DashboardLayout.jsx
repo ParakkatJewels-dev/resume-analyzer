@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { NavLink, Outlet, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import usePageTitle from '../hooks/usePageTitle';
 import { useTheme } from '../context/ThemeContext';
 import api from '../services/api';
 import UploadProgressWidget from '../components/UploadProgressWidget';
@@ -39,6 +40,7 @@ import {
 } from 'lucide-react';
 
 const DashboardLayout = () => {
+  usePageTitle('Parakkat ATS — Recruiter Dashboard');
   const { user, logout } = useAuth();
   const { darkMode, toggleTheme } = useTheme();
   const [sidebarOpen, setSidebarOpen] = useState(false);

@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import api from '../services/api';
 import portalApi from '../services/portalApi';
+import usePageTitle from '../hooks/usePageTitle';
 import { useApplicantAuth } from '../context/ApplicantAuthContext';
 import PhoneInput, { isValidPhoneNumber } from 'react-phone-number-input';
 import LocationSearchInput from '../components/LocationSearchInput';
@@ -21,6 +22,7 @@ const CareerApply = () => {
   const { id } = useParams();
   const { applicant } = useApplicantAuth();
   const [job, setJob] = useState(null);
+  usePageTitle(job ? `${job.title} — Careers at Parakkat Jewels` : 'Apply — Parakkat Jewels Careers');
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
   const [appliedAppId, setAppliedAppId] = useState(null); // set if a logged-in applicant already applied to THIS job

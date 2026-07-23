@@ -16,9 +16,9 @@
  *
  * Bump CACHE_VERSION to force-drop old caches on the next activation.
  */
-const CACHE_VERSION = 'v1';
+const CACHE_VERSION = 'v2';
 const CACHE = `parakkat-ats-${CACHE_VERSION}`;
-const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/app-icon.svg', '/favicon.svg'];
+const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/favicon-64.png', '/apple-touch-icon.png', '/brand-logo-512.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

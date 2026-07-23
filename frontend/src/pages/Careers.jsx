@@ -3,10 +3,12 @@ import { Link } from 'react-router-dom';
 import api from '../services/api';
 import portalApi from '../services/portalApi';
 import { useApplicantAuth } from '../context/ApplicantAuthContext';
+import usePageTitle from '../hooks/usePageTitle';
 import PortalShell from './portal/PortalShell';
 import { Briefcase, MapPin, Clock, ArrowRight, Loader2, Search, CheckCircle2 } from 'lucide-react';
 
 const Careers = () => {
+  usePageTitle('Careers at Parakkat Jewels — Open Positions');
   const { applicant } = useApplicantAuth();
   const [jobs, setJobs] = useState([]);
   const [loading, setLoading] = useState(true);
