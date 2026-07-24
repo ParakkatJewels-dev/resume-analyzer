@@ -107,7 +107,9 @@ const defaultOrigins = [
 ];
 const allowedOrigins = [
   ...defaultOrigins,
-  ...(process.env.CLIENT_URL ? process.env.CLIENT_URL.split(',').map((o) => o.trim()) : []),
+  // Strip trailing slashes: an Origin header never carries one, so
+  // "https://site.com/" in CLIENT_URL would otherwise never match anything.
+  ...(process.env.CLIENT_URL ? process.env.CLIENT_URL.split(',').map((o) => o.trim().replace(/\/+$/, '')) : []),
 ];
 
 // Allow the exact configured origins, plus (unless disabled) any Vercel
@@ -143,7 +145,9 @@ app.use(
       if (!origin || isAllowedOrigin(origin)) {
         return callback(null, true);
       }
-      return callback(new Error(`Origin ${origin} not allowed by CORS`));
+      // 403 (not the default 500) so the rejection reason reaches the response
+      // body — the global handler forwards 4xx messages but masks 5xx ones.
+      return callback(Object.assign(new Error(`Origin ${origin} not allowed by CORS`), { status: 403 }));
     },
     credentials: true,
   })
