@@ -33,7 +33,7 @@ const sanitizeSettings = (settings, isAdmin) => {
   return {
     ...general,
     aiProvider: settings.aiProvider || 'mock',
-    aiModel: settings.aiModel || '',
+    aiModel: AIService.configuredModel(settings.aiProvider, settings.aiModel),
     aiKeyConfigured: !!key,
     aiKeyMasked: mask(key),
     retentionDays: settings.retentionDays || 0,
@@ -76,7 +76,7 @@ exports.getModels = async (req, res) => {
     const apiKey = settings.aiApiKey;
     const provider = settings.aiProvider;
     if (!apiKey || !provider || provider === 'mock') {
-      return res.json({ success: true, data: { provider, models: [], selected: settings.aiModel || '' } });
+      return res.json({ success: true, data: { provider, models: [], selected: '' } });
     }
     let models = [];
     try {
@@ -91,7 +91,7 @@ exports.getModels = async (req, res) => {
     }
     return res.json({
       success: true,
-      data: { provider, models, selected: settings.aiModel || AIService.defaultModel(provider) },
+      data: { provider, models, selected: AIService.configuredModel(provider, settings.aiModel) },
     });
   } catch (error) {
     console.error('Get models error:', error);
@@ -172,9 +172,9 @@ exports.updateSettings = async (req, res) => {
             message: "Unrecognized API key format. Expected OpenAI (sk-...), Anthropic (sk-ant-...), NVIDIA NIM (nvapi-...), or Google Gemini (AIza...).",
           });
         }
-        // Reject the key unless it actually authenticates with the provider.
+        const model = AIService.configuredModel(provider, aiModel);
         try {
-          await AIService.validateKey(trimmed, provider);
+          await AIService.validateKey(trimmed, provider, model);
         } catch (verifyErr) {
           return res.status(verifyErr.status || 400).json({
             success: false,
@@ -182,9 +182,9 @@ exports.updateSettings = async (req, res) => {
             message: verifyErr.message || 'Could not verify the API key with its provider.',
           });
         }
-        aiUpdate = { aiApiKey: trimmed, aiProvider: provider };
+        aiUpdate = { aiApiKey: trimmed, aiProvider: provider, aiModel: model };
       } else {
-        aiUpdate = { aiApiKey: '', aiProvider: 'mock' };
+        aiUpdate = { aiApiKey: '', aiProvider: 'mock', aiModel: '' };
       }
     }
 
@@ -193,15 +193,8 @@ exports.updateSettings = async (req, res) => {
     if (locations !== undefined) patch.locations = locations;
     if (minAiScore !== undefined) patch.minAiScore = minAiScore;
     if (retentionDays !== undefined) patch.retentionDays = retentionDays;
-    if (aiUpdate) {
-      patch.aiApiKey = aiUpdate.aiApiKey;
-      patch.aiProvider = aiUpdate.aiProvider;
-      // A new/cleared key means the previously selected model may not apply —
-      // reset it so analysis uses the provider default until one is picked.
-      patch.aiModel = '';
-    }
-    // Allow explicitly setting the model (e.g. from the model picker).
-    if (typeof aiModel === 'string') patch.aiModel = aiModel.trim();
+    if (aiUpdate) Object.assign(patch, aiUpdate);
+    else if (typeof aiModel === 'string') patch.aiModel = aiModel.trim();
 
     // Meta Lead Ads + WhatsApp credentials/config. Tokens: a string sets/clears,
     // undefined leaves untouched (same semantics as the AI key). Not validated on
@@ -221,7 +214,7 @@ exports.updateSettings = async (req, res) => {
     // Audit the change, calling out the sensitive fields explicitly.
     const changed = [];
     if (aiUpdate) changed.push(aiUpdate.aiApiKey ? `AI key (→ ${aiUpdate.aiProvider})` : 'AI key cleared');
-    if (typeof aiModel === 'string') changed.push(`AI model → ${aiModel || 'default'}`);
+    if (typeof aiModel === 'string') changed.push(`AI model → ${patch.aiModel || 'default'}`);
     if (retentionDays !== undefined) changed.push(`retention → ${Number(retentionDays) || 0} days`);
     if (departments !== undefined) changed.push('departments');
     if (locations !== undefined) changed.push('locations');

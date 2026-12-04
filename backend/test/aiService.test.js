@@ -46,22 +46,40 @@ test('extractJson throws on empty and on non-JSON text', () => {
 
 // --- modelMatchesProvider / resolveModel ------------------------------------
 test('modelMatchesProvider recognizes each provider family', () => {
-  assert.equal(AIService.modelMatchesProvider('gemini', 'gemini-2.0-flash'), true);
+  assert.equal(AIService.modelMatchesProvider('gemini', 'gemini-3.5-flash-lite'), true);
   assert.equal(AIService.modelMatchesProvider('gemini', 'gemma-2'), true);
   assert.equal(AIService.modelMatchesProvider('gemini', 'gpt-4o'), false);
   assert.equal(AIService.modelMatchesProvider('openai', 'gpt-4o-mini'), true);
   assert.equal(AIService.modelMatchesProvider('openai', 'o3-mini'), true);
   assert.equal(AIService.modelMatchesProvider('claude', 'claude-opus-4-8'), true);
-  assert.equal(AIService.modelMatchesProvider('nvidia', 'meta/llama-3.1-70b-instruct'), true);
+  assert.equal(AIService.modelMatchesProvider('nvidia', 'mistralai/mistral-large-4-1t-a52b'), true);
   assert.equal(AIService.modelMatchesProvider('nvidia', 'llama'), false); // needs a namespace slash
   assert.equal(AIService.modelMatchesProvider('openai', ''), false);
 });
 
 test('resolveModel keeps a matching model, else falls back to the provider default', () => {
   assert.equal(AIService.resolveModel('gemini', 'gemini-2.5-flash'), 'gemini-2.5-flash');
-  assert.equal(AIService.resolveModel('gemini', 'gpt-4o'), 'gemini-2.0-flash'); // mismatch -> default
+  assert.equal(AIService.resolveModel('gemini', 'gpt-4o'), 'gemini-3.5-flash-lite'); // mismatch -> default
   assert.equal(AIService.resolveModel('openai', null), 'gpt-4o-mini');
-  assert.equal(AIService.resolveModel('nvidia', ''), 'meta/llama-3.1-70b-instruct');
+  assert.equal(AIService.resolveModel('nvidia', ''), 'mistralai/mistral-large-4-1t-a52b');
+});
+
+test('retired defaults in saved settings and environment variables use the current default', () => {
+  const cases = [
+    ['nvidia', 'NVIDIA_NIM_MODEL', 'meta/llama-3.1-70b-instruct', 'mistralai/mistral-large-4-1t-a52b', 'google/gemma-3-12b-it'],
+    ['gemini', 'GEMINI_MODEL', 'gemini-2.0-flash', 'gemini-3.5-flash-lite', 'gemini-3.5-flash'],
+  ];
+  for (const [provider, env, retired, current, override] of cases) {
+    try {
+      process.env[env] = retired;
+      assert.equal(AIService.resolveModel(provider, retired), current);
+      assert.equal(AIService.resolveModel(provider, ''), current);
+      process.env[env] = override;
+      assert.equal(AIService.resolveModel(provider, retired), override);
+    } finally {
+      delete process.env[env];
+    }
+  }
 });
 
 // --- deriveVerdict ----------------------------------------------------------
@@ -122,8 +140,8 @@ test('normalizeAnalysis returns non-object input untouched', () => {
 // --- filterUsableModels -----------------------------------------------------
 test('filterUsableModels drops non-text models and dedupes', () => {
   assert.deepEqual(
-    AIService.filterUsableModels('gemini', ['gemini-2.0-flash', 'imagen-3', 'gemini-embedding-001', 'veo-2']),
-    ['gemini-2.0-flash']
+    AIService.filterUsableModels('gemini', ['gemini-2.0-flash', 'gemini-3.5-flash-lite', 'imagen-3', 'gemini-embedding-001', 'veo-2']),
+    ['gemini-3.5-flash-lite']
   );
   assert.deepEqual(
     AIService.filterUsableModels('openai', ['gpt-4o', 'gpt-4o', 'whisper-1', 'text-embedding-3-small']),

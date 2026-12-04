@@ -1,6 +1,13 @@
 const axios = require('axios');
 const { sanitizeUntrustedText } = require('../utils/promptSafety');
 
+// Older versions of Settings could save the built-in default as an explicit
+// choice. Both hosted endpoints have since been retired.
+const retiredDefaults = {
+  nvidia: 'meta/llama-3.1-70b-instruct',
+  gemini: 'gemini-2.0-flash',
+};
+
 class AIService {
   /**
    * Main entrypoint to analyze resume text against job description
@@ -76,13 +83,6 @@ class AIService {
     return ['openai', 'claude', 'gemini', 'nvidia'];
   }
 
-  // Current Gemini model. The 1.5 models were retired on the Gemini API, so this
-  // defaults to a 2.x flash model. Override with GEMINI_MODEL if your key/project
-  // exposes a different one (see the models endpoint for what's available).
-  static geminiModel() {
-    return process.env.GEMINI_MODEL || 'gemini-2.0-flash';
-  }
-
   // Does a model id plausibly belong to a provider? Used to guard against a
   // stale stored model from a different provider (e.g. an NVIDIA key left with a
   // 'gemini-*' model) silently breaking analysis.
@@ -93,15 +93,19 @@ class AIService {
       case 'gemini': return m.startsWith('gemini') || m.startsWith('gemma');
       case 'openai': return m.startsWith('gpt') || /^o[134]/.test(m);
       case 'claude': return m.startsWith('claude');
-      case 'nvidia': return m.includes('/'); // e.g. meta/llama-3.1-70b-instruct
+      case 'nvidia': return m.includes('/'); // NVIDIA uses namespace/model IDs.
       default: return false;
     }
   }
 
-  // Resolve the model to use: the configured one if it matches the provider,
-  // otherwise the provider's default.
+  // An empty selection follows the provider default, including future updates.
+  static configuredModel(provider, model) {
+    const id = typeof model === 'string' ? model.trim() : '';
+    return this.modelMatchesProvider(provider, id) && id !== retiredDefaults[provider] ? id : '';
+  }
+
   static resolveModel(provider, model) {
-    return model && this.modelMatchesProvider(provider, model) ? model : this.defaultModel(provider);
+    return this.configuredModel(provider, model) || this.defaultModel(provider);
   }
 
   // Retry a provider call on transient failures (rate limits, 5xx, network
@@ -183,8 +187,8 @@ class AIService {
     switch (provider) {
       case 'openai': return process.env.OPENAI_MODEL || 'gpt-4o-mini';
       case 'claude': return process.env.CLAUDE_MODEL || 'claude-opus-4-8';
-      case 'gemini': return this.geminiModel();
-      case 'nvidia': return process.env.NVIDIA_NIM_MODEL || 'meta/llama-3.1-70b-instruct';
+      case 'gemini': return this.configuredModel(provider, process.env.GEMINI_MODEL) || 'gemini-3.5-flash-lite';
+      case 'nvidia': return this.configuredModel(provider, process.env.NVIDIA_NIM_MODEL) || 'mistralai/mistral-large-4-1t-a52b';
       default: return '';
     }
   }
@@ -207,7 +211,7 @@ class AIService {
     }[provider];
     const seen = new Set();
     return (ids || [])
-      .filter((id) => id && (!EXCLUDE || !EXCLUDE.test(id)))
+      .filter((id) => this.configuredModel(provider, id) && (!EXCLUDE || !EXCLUDE.test(id)))
       .filter((id) => (seen.has(id) ? false : seen.add(id)));
   }
 
@@ -258,14 +262,18 @@ class AIService {
   }
 
   // Classify a provider failure into a clear, user-facing error.
-  static providerError(error, provider) {
+  static providerError(error, provider, model) {
     const status = error.response?.status;
     const apiMsg =
       error.response?.data?.error?.message ||
       error.response?.data?.message ||
       error.message;
     let e;
-    if (status === 401 || status === 403 || (status === 400 && /api[\s_-]?key|invalid|unauthor|permission/i.test(apiMsg))) {
+    if (model && (status === 404 || status === 410)) {
+      e = new Error(`The ${provider} model "${model}" is unavailable. Choose another AI model in Settings and try again.`);
+      e.status = 400;
+      e.code = 'AI_MODEL_UNAVAILABLE';
+    } else if (status === 401 || status === 403 || (status === 400 && /api[\s_-]?key|unauthor|permission/i.test(apiMsg))) {
       e = new Error(`The ${provider} API key is invalid or unauthorized. Update it in Settings and try again.`);
       e.status = 400;
       e.code = 'AI_KEY_INVALID';
@@ -277,8 +285,8 @@ class AIService {
       const geminiHint =
         provider === 'gemini'
           ? zeroQuota
-            ? ' This model has no free-tier quota (Pro/preview models usually require billing). In Settings, switch the AI Model to a Flash model like gemini-2.0-flash or gemini-2.5-flash.'
-            : ' Wait a moment and retry, or in Settings switch to a Flash model (gemini-2.0-flash / gemini-2.5-flash) which has higher free limits.'
+            ? ' This model has no free-tier quota. Choose a model with quota for your project in Settings, or check billing in Google AI Studio.'
+            : ' Wait a moment and retry, or choose a model with available quota in Settings.'
           : ' Try again later or use a key with higher quota.';
       e = new Error(`The ${provider} API quota was exceeded${firstLine ? ` (${firstLine})` : ''}.${geminiHint}`);
       e.status = 429;
@@ -293,13 +301,12 @@ class AIService {
   }
 
   /**
-   * Live-check that an API key actually works by hitting the provider's cheap
-   * model-list endpoint (no token cost). Returns true, or throws a classified
-   * error (invalid key / rate limit / unreachable). Used at settings save-time
-   * so admins get immediate feedback instead of every upload failing later.
+   * Check a new key before saving it. NVIDIA and Gemini get a minimal request
+   * against the same model used for analysis, so model access is checked too.
    */
-  static async validateKey(apiKey, provider) {
+  static async validateKey(apiKey, provider, selectedModel) {
     const timeout = 12000;
+    const model = provider === 'nvidia' || provider === 'gemini' ? this.resolveModel(provider, selectedModel) : undefined;
     try {
       if (provider === 'openai') {
         await axios.get('https://api.openai.com/v1/models', {
@@ -314,13 +321,7 @@ class AIService {
         return true;
       }
       if (provider === 'gemini') {
-        // Authenticate via the x-goog-api-key header only — it works for both the
-        // classic AIza keys and the newer AQ. format (the ?key= query param can
-        // reject the new format).
-        await axios.get(
-          'https://generativelanguage.googleapis.com/v1beta/models',
-          { timeout, headers: { 'x-goog-api-key': apiKey } }
-        );
+        await this.generateWithGemini(apiKey, model, 'Return an empty JSON object.', { maxOutputTokens: 1 }, timeout);
         return true;
       }
       if (provider === 'nvidia') {
@@ -329,7 +330,7 @@ class AIService {
         await axios.post(
           'https://integrate.api.nvidia.com/v1/chat/completions',
           {
-            model: process.env.NVIDIA_NIM_MODEL || 'meta/llama-3.1-70b-instruct',
+            model,
             messages: [{ role: 'user', content: 'ping' }],
             max_tokens: 1,
           },
@@ -340,7 +341,7 @@ class AIService {
       throw this.notConfiguredError();
     } catch (error) {
       if (error.aiClassified) throw error; // already a friendly, classified error
-      throw this.providerError(error, provider);
+      throw this.providerError(error, provider, model);
     }
   }
 
@@ -393,7 +394,7 @@ class AIService {
 
   static async analyzeResume(resumeText, job, aiConfig = {}) {
     const { apiKey, provider } = this.resolveKeyProvider(aiConfig);
-    const model = this.resolveModel(provider, aiConfig.model && aiConfig.model.trim());
+    const model = this.resolveModel(provider, aiConfig.model);
 
     // Résumés are applicant-supplied and go straight into an LLM that decides
     // screening scores — neutralize blatant prompt-injection attempts before
@@ -419,7 +420,7 @@ class AIService {
     } catch (error) {
       if (error.aiClassified) throw error; // already a friendly, classified error
       console.error(`AI analysis failed with provider ${provider}:`, error.message);
-      throw this.providerError(error, provider);
+      throw this.providerError(error, provider, model);
     }
   }
 
@@ -431,7 +432,7 @@ class AIService {
    */
   static async completeJson(systemPrompt, userPrompt, aiConfig = {}) {
     const { apiKey, provider } = this.resolveKeyProvider(aiConfig);
-    const model = this.resolveModel(provider, aiConfig.model && aiConfig.model.trim());
+    const model = this.resolveModel(provider, aiConfig.model);
     try {
       let jsonText;
       if (provider === 'openai') {
@@ -477,15 +478,7 @@ class AIService {
         );
         jsonText = r.data.content[0].text;
       } else if (provider === 'gemini') {
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-        const r = await axios.post(
-          url,
-          {
-            contents: [{ parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }] }],
-            generationConfig: { responseMimeType: 'application/json', temperature: 0.1 },
-          },
-          { headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey } }
-        );
+        const r = await this.generateWithGemini(apiKey, model, `${systemPrompt}\n\n${userPrompt}`);
         jsonText = r.data.candidates[0].content.parts[0].text;
       } else {
         throw this.notConfiguredError();
@@ -494,7 +487,7 @@ class AIService {
     } catch (error) {
       if (error.aiClassified) throw error;
       console.error(`AI JSON completion failed with provider ${provider}:`, error.message);
-      throw this.providerError(error, provider);
+      throw this.providerError(error, provider, model);
     }
   }
 
@@ -773,32 +766,20 @@ Analyze the resume against THIS job. Extract every field, apply the scoring rubr
   }
 
   // --- Gemini Provider ---
-  static async analyzeWithGemini(resumeText, job, apiKey = process.env.GEMINI_API_KEY, model) {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model || this.defaultModel('gemini')}:generateContent`;
-
-    const promptText = `${this.getSystemPrompt()}\n\n${this.getUserPrompt(resumeText, job)}`;
-
-    const response = await axios.post(
-      url,
+  static generateWithGemini(apiKey, model, prompt, generationConfig, timeout) {
+    return axios.post(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
       {
-        contents: [
-          {
-            parts: [{ text: promptText }]
-          }
-        ],
-        generationConfig: {
-          responseMimeType: 'application/json',
-          temperature: 0.1
-        }
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: { responseMimeType: 'application/json', ...generationConfig },
       },
-      {
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey
-        }
-      }
+      { headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey }, timeout }
     );
+  }
 
+  static async analyzeWithGemini(resumeText, job, apiKey = process.env.GEMINI_API_KEY, model) {
+    const prompt = `${this.getSystemPrompt()}\n\n${this.getUserPrompt(resumeText, job)}`;
+    const response = await this.generateWithGemini(apiKey, model || this.defaultModel('gemini'), prompt);
     const jsonText = response.data.candidates[0].content.parts[0].text;
     return this.extractJson(jsonText);
   }

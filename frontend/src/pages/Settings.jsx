@@ -64,7 +64,9 @@ const Settings = () => {
 
   // AI model picker
   const [availableModels, setAvailableModels] = useState([]);
-  const [selectedModel, setSelectedModel] = useState('');
+  const [configuredModel, setConfiguredModel] = useState('');
+  const [newKeyModel, setNewKeyModel] = useState('');
+  const [modelListVersion, setModelListVersion] = useState(0);
   const [loadingModels, setLoadingModels] = useState(false);
   const [savingModel, setSavingModel] = useState(false);
 
@@ -180,7 +182,7 @@ const Settings = () => {
           setAiProvider(aiProvider || 'mock');
           setAiKeyConfigured(!!aiKeyConfigured);
           setAiKeyMasked(aiKeyMasked || '');
-          setSelectedModel(aiModel || '');
+          setConfiguredModel(aiModel || '');
           if (retentionDays !== undefined) setRetentionDays(retentionDays || 0);
           setOriginalConfig({
             departments: departments || [],
@@ -189,7 +191,6 @@ const Settings = () => {
             aiModel: aiModel || '',
             retentionDays: retentionDays || 0
           });
-          if (aiKeyConfigured) fetchModels();
         }
 
       } catch (err) {
@@ -279,17 +280,13 @@ const Settings = () => {
     try {
       const res = await api.put('/settings', payload);
       if (res.data.success) {
-        const d = res.data.data || {};
-        if (d.aiProvider !== undefined) setAiProvider(d.aiProvider || 'mock');
-        if (d.aiKeyConfigured !== undefined) setAiKeyConfigured(!!d.aiKeyConfigured);
-        if (d.aiKeyMasked !== undefined) setAiKeyMasked(d.aiKeyMasked || '');
-        if (newApiKey) setNewApiKey('');
-        if (res.data.availableModels?.length) setAvailableModels(res.data.availableModels);
+        const d = res.data.data;
+        if (isAdmin) applySavedAiSettings(d);
         setOriginalConfig({
           departments: departments,
           locations: locations,
           minAiScore: minAiScore,
-          aiModel: selectedModel,
+          aiModel: d.aiModel || '',
           retentionDays: Number(retentionDays) || 0
         });
         showStatus('success', 'All settings saved.');
@@ -325,18 +322,39 @@ const Settings = () => {
   };
 
   const PROVIDER_LABELS = {
-    mock: 'Mock Heuristic Engine',
-    openai: 'OpenAI (GPT-4o-mini)',
-    claude: 'Anthropic Claude (Opus 4.8)',
-    gemini: 'Google Gemini 1.5',
-    nvidia: 'NVIDIA NIM (Llama 3.1)',
+    mock: 'No saved provider',
+    openai: 'OpenAI',
+    claude: 'Anthropic Claude',
+    gemini: 'Google Gemini',
+    nvidia: 'NVIDIA NIM',
     unknown: 'Unrecognized key format',
   };
 
-  const detectedProvider = detectProvider(newApiKey);
-  const enteringValidKey = Boolean(newApiKey.trim() && detectedProvider && detectedProvider !== 'unknown');
-  const showModelPicker = isHR && (aiKeyConfigured || enteringValidKey);
+  const cleanedKey = cleanKey(newApiKey);
+  const detectedProvider = detectProvider(cleanedKey);
+  const enteringValidKey = Boolean(detectedProvider && detectedProvider !== 'unknown');
+  const showModelPicker = isAdmin && (cleanedKey ? enteringValidKey : aiKeyConfigured);
   const pickerProvider = enteringValidKey ? detectedProvider : aiProvider;
+  const selectedModel = enteringValidKey ? newKeyModel : configuredModel;
+  const setSelectedModel = enteringValidKey ? setNewKeyModel : setConfiguredModel;
+  const configuredModelChanged = !cleanedKey && originalConfig && configuredModel !== originalConfig.aiModel;
+  const savingAiSettings = saving || savingKey || savingModel;
+
+  const changeNewKey = (value) => {
+    if (cleanKey(value) !== cleanedKey) {
+      setNewKeyModel('');
+      setAvailableModels([]);
+    }
+    setNewApiKey(value);
+  };
+
+  const applySavedAiSettings = (settings) => {
+    setAiProvider(settings.aiProvider || 'mock');
+    setAiKeyConfigured(!!settings.aiKeyConfigured);
+    setAiKeyMasked(settings.aiKeyMasked || '');
+    setConfiguredModel(settings.aiModel || '');
+    changeNewKey('');
+  };
 
   const handleSaveApiKey = async () => {
     if (!isHR) return;
@@ -351,16 +369,10 @@ const Settings = () => {
       // Persist the chosen model (if any) alongside the key.
       const res = await api.put('/settings', { aiApiKey: cleaned, aiModel: selectedModel });
       if (res.data.success) {
-        setAiProvider(res.data.data.aiProvider || 'mock');
-        setAiKeyConfigured(!!res.data.data.aiKeyConfigured);
-        setAiKeyMasked(res.data.data.aiKeyMasked || '');
-        setNewApiKey('');
-        // Keep the model list the key can use (from the save response, else the
-        // preview we already fetched) so the picker stays populated.
-        if (res.data.availableModels?.length) setAvailableModels(res.data.availableModels);
+        applySavedAiSettings(res.data.data);
         setOriginalConfig((prev) => ({
           ...prev,
-          aiModel: selectedModel
+          aiModel: res.data.data.aiModel || ''
         }));
         showStatus('success', `API key saved. Detected provider: ${PROVIDER_LABELS[res.data.data.aiProvider] || res.data.data.aiProvider}.`);
       }
@@ -369,22 +381,6 @@ const Settings = () => {
       showStatus('error', err.response?.data?.message || 'Failed to save API key.');
     } finally {
       setSavingKey(false);
-    }
-  };
-
-  // Load the models the configured key can use (for the picker).
-  const fetchModels = async () => {
-    setLoadingModels(true);
-    try {
-      const res = await api.get('/settings/models');
-      if (res.data.success) {
-        setAvailableModels(res.data.data.models || []);
-        setSelectedModel((prev) => prev || res.data.data.selected || '');
-      }
-    } catch (err) {
-      console.error('Error loading models', err);
-    } finally {
-      setLoadingModels(false);
     }
   };
 
@@ -410,16 +406,18 @@ const Settings = () => {
   };
 
   const handleSaveModel = async () => {
-    if (!isHR) return;
+    if (!isAdmin || cleanedKey) return;
     setSavingModel(true);
     try {
       const res = await api.put('/settings', { aiModel: selectedModel });
       if (res.data.success) {
+        const savedModel = res.data.data.aiModel || '';
+        setConfiguredModel(savedModel);
         setOriginalConfig((prev) => ({
           ...prev,
-          aiModel: selectedModel
+          aiModel: savedModel
         }));
-        showStatus('success', selectedModel ? `Model set to ${selectedModel}.` : 'Using the provider default model.');
+        showStatus('success', savedModel ? `Model set to ${savedModel}.` : 'Using the provider default model.');
       }
     } catch (err) {
       showStatus('error', err.response?.data?.message || 'Failed to save model.');
@@ -428,43 +426,48 @@ const Settings = () => {
     }
   };
 
-  // As soon as a validly-formatted key is entered, preview the models it can use
-  // (without saving) so the picker populates immediately. Debounced so we don't
-  // hit the provider on every keystroke.
+  // A refresh always uses the key currently shown in the picker. Cancel
+  // outstanding requests when the user changes or clears the pasted key.
   useEffect(() => {
-    if (!isHR) return undefined;
-    const key = cleanKey(newApiKey);
-    if (!key || detectProvider(key) === 'unknown') return undefined;
-    const t = setTimeout(async () => {
-      setLoadingModels(true);
+    if (!showModelPicker) {
+      setAvailableModels([]);
+      setLoadingModels(false);
+      return;
+    }
+    const controller = new AbortController();
+    const { signal } = controller;
+    setLoadingModels(true);
+    const fetchModels = async () => {
       try {
-        const res = await api.post('/settings/models/preview', { aiApiKey: key });
-        if (res.data.success) {
+        const res = cleanedKey
+          ? await api.post('/settings/models/preview', { aiApiKey: cleanedKey }, { signal })
+          : await api.get('/settings/models', { signal });
+        if (!signal.aborted && res.data.success) {
           setAvailableModels(res.data.data.models || []);
-          setSelectedModel('');
         }
-      } catch (err) {
-        // Ignore preview errors — real validation happens on Save Key.
+      } catch {
+        if (!signal.aborted) setAvailableModels([]);
       } finally {
-        setLoadingModels(false);
+        if (!signal.aborted) setLoadingModels(false);
       }
-    }, 700);
-    return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [newApiKey]);
+    };
+    const timer = setTimeout(fetchModels, cleanedKey ? 700 : 0);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [cleanedKey, showModelPicker, modelListVersion]);
 
   const handleRemoveApiKey = async () => {
     if (!isHR) return;
-    if (!window.confirm('Remove the configured AI key? Resume analysis will fall back to the built-in mock engine.')) return;
+    if (!window.confirm('Remove the saved AI key?')) return;
     setSavingKey(true);
     try {
       const res = await api.put('/settings', { aiApiKey: '' });
       if (res.data.success) {
-        setAiProvider('mock');
-        setAiKeyConfigured(false);
-        setAiKeyMasked('');
-        setNewApiKey('');
-        showStatus('success', 'AI key removed. Using mock engine.');
+        applySavedAiSettings(res.data.data);
+        setOriginalConfig((prev) => ({ ...prev, aiModel: res.data.data.aiModel || '' }));
+        showStatus('success', 'AI key removed.');
       }
     } catch (err) {
       console.error('Error removing API key', err);
@@ -556,7 +559,7 @@ const Settings = () => {
             </button> */}
             <button
               onClick={handleSaveSettings}
-              disabled={saving}
+              disabled={savingAiSettings}
               className="flex items-center space-x-1 px-3.5 py-1.5 bg-white text-brand-700 hover:bg-slate-50 rounded-xl text-xs font-bold shadow-sm transition"
             >
               {saving ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />}
@@ -716,7 +719,7 @@ const Settings = () => {
                       ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-600 dark:text-emerald-400'
                       : 'bg-slate-100 dark:bg-slate-800 border-slate-200/40 text-slate-500'
                   }`}>
-                    {aiKeyConfigured ? `Active: ${PROVIDER_LABELS[aiProvider] || aiProvider}` : 'Mock Engine (no key)'}
+                    {aiKeyConfigured ? `Active: ${PROVIDER_LABELS[aiProvider] || aiProvider}` : 'No saved key'}
                   </span>
                 </div>
 
@@ -730,7 +733,7 @@ const Settings = () => {
                     {isHR && (
                       <button
                         onClick={handleRemoveApiKey}
-                        disabled={savingKey}
+                        disabled={savingAiSettings}
                         className="text-[10px] font-semibold text-rose-500 hover:text-rose-600 hover:underline flex-shrink-0 ml-2"
                       >
                         Remove
@@ -746,16 +749,16 @@ const Settings = () => {
                       <input
                         type="password"
                         autoComplete="off"
-                        disabled={savingKey}
+                        disabled={savingAiSettings}
                         value={newApiKey}
-                        onChange={(e) => setNewApiKey(e.target.value)}
+                        onChange={(e) => changeNewKey(e.target.value)}
                         placeholder={aiKeyConfigured ? 'Paste a new key to replace…' : 'sk-... / sk-ant-... / nvapi-... / AIza... / AQ...'}
                         className="flex-grow h-9 px-3 border border-slate-200 dark:border-darkBorder rounded-lg bg-white dark:bg-slate-900 text-xs font-mono text-slate-700 dark:text-slate-300 focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500"
                       />
-                      {newApiKey.trim() && detectedProvider !== 'unknown' && (
+                      {enteringValidKey && (
                         <button
                           onClick={handleSaveApiKey}
-                          disabled={savingKey}
+                          disabled={savingAiSettings}
                           className="flex items-center justify-center space-x-1.5 px-3.5 h-9 bg-brand-600 hover:bg-brand-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold rounded-lg transition w-full sm:w-auto animate-in fade-in duration-200"
                         >
                           {savingKey ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />}
@@ -785,14 +788,14 @@ const Settings = () => {
                           <Cpu size={13} className="text-brand-500 mr-1.5" /> AI Model
                         </span>
                         <p className="text-[10px] text-slate-400 mt-0.5">
-                          {enteringValidKey && !aiKeyConfigured
+                          {enteringValidKey
                             ? `Models available for the entered ${PROVIDER_LABELS[pickerProvider] || pickerProvider} key — pick one, then Save Key.`
                             : `Models available for your ${PROVIDER_LABELS[pickerProvider] || pickerProvider} key.`}
                         </p>
                       </div>
                       <button
-                        onClick={fetchModels}
-                        disabled={loadingModels}
+                        onClick={() => setModelListVersion((version) => version + 1)}
+                        disabled={loadingModels || savingAiSettings}
                         className="flex items-center gap-1 text-[10px] font-semibold text-brand-500 hover:text-brand-600 transition disabled:opacity-50"
                       >
                         {loadingModels ? <Loader2 size={11} className="animate-spin" /> : <RotateCcw size={11} />}
@@ -804,24 +807,28 @@ const Settings = () => {
                       <div className="flex items-center gap-2 text-[11px] text-slate-400 py-1">
                         <Loader2 size={13} className="animate-spin" /> Loading available models…
                       </div>
-                    ) : availableModels.length > 0 ? (
+                    ) : availableModels.length > 0 || selectedModel || configuredModelChanged ? (
                       <div className="flex flex-col sm:flex-row gap-2">
                         <select
                           value={selectedModel}
+                          disabled={savingAiSettings}
                           onChange={(e) => setSelectedModel(e.target.value)}
                           className="flex-grow h-9 px-3 border border-slate-200 dark:border-darkBorder rounded-lg bg-white dark:bg-slate-900 text-xs text-slate-700 dark:text-slate-300 focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500"
                         >
                           <option value="">Provider default</option>
+                          {selectedModel && !availableModels.includes(selectedModel) && (
+                            <option value={selectedModel}>{selectedModel} (unlisted)</option>
+                          )}
                           {availableModels.map((m) => (
                             <option key={m} value={m}>{m}</option>
                           ))}
                         </select>
                         {/* Persisting alone only makes sense once the key is saved;
                             for a newly-entered key, "Save Key" stores key + model. */}
-                        {aiKeyConfigured && originalConfig && selectedModel !== originalConfig.aiModel && (
+                        {configuredModelChanged && (
                           <button
                             onClick={handleSaveModel}
-                            disabled={savingModel}
+                            disabled={savingAiSettings}
                             className="flex items-center justify-center space-x-1.5 px-3.5 h-9 bg-brand-600 hover:bg-brand-700 disabled:opacity-50 text-white text-xs font-semibold rounded-lg transition w-full sm:w-auto animate-in fade-in duration-200"
                           >
                             {savingModel ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />}
@@ -890,7 +897,7 @@ const Settings = () => {
                     <Sliders size={13} className="text-brand-500 mr-1.5" /> AI Model Integrations
                   </span>
                   <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-normal">
-                    Abstracted core supports **OpenAI GPT-4o-mini**, **Anthropic Claude**, **NVIDIA NIM**, and **Google Gemini 1.5**. Falling back automatically to **Mock Parser Heuristics** when offline.
+                    Résumé analysis supports OpenAI, Anthropic Claude, NVIDIA NIM, and Google Gemini.
                   </p>
                 </div>
               </div>
