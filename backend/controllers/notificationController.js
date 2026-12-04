@@ -1,3 +1,4 @@
+const { waitUntil } = require('@vercel/functions');
 const NotificationRepo = require('../models/notificationRepo');
 const EmailService = require('../services/emailService');
 
@@ -36,7 +37,7 @@ exports.createNotification = async (req, res) => {
 
     // Also email the recipients (best-effort; no-op if email isn't configured).
     if (EmailService.isConfigured()) {
-      NotificationRepo.resolveRecipientEmails(base)
+      const emailed = NotificationRepo.resolveRecipientEmails(base)
         .then((emails) =>
           EmailService.sendNotification(emails, {
             title: base.title,
@@ -45,6 +46,7 @@ exports.createNotification = async (req, res) => {
           })
         )
         .catch((err) => console.error('Notification email failed:', err.message));
+      waitUntil(emailed);
     }
 
     return res.status(201).json({ success: true, data: n });

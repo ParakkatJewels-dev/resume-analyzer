@@ -1,12 +1,13 @@
-const { PDFParse } = require('pdf-parse');
 const mammoth = require('mammoth');
 const WordExtractor = require('word-extractor');
+const path = require('node:path');
 
 const IMAGE_EXTS = ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'tif', 'tiff', 'gif'];
 
 // DoS guards: a small upload can expand into a lot of work/memory (OCR renders +
 // recognizes each page; a résumé's text feeds a paid AI call). Bound both.
 const MAX_OCR_PAGES = 15;        // don't OCR an unbounded number of PDF pages
+const MAX_OCR_SIDE = 2400;       // pixels along the longest edge of a rendered page
 const MAX_TEXT_CHARS = 200000;   // truncate extracted text (~50k tokens) before use
 const capText = (t) => {
   const s = String(t || '');
@@ -23,8 +24,13 @@ const OCR_IDLE_MS = 30000;
 
 async function getOcrWorker() {
   if (!ocrWorkerPromise) {
-    const { createWorker } = require('tesseract.js');
-    ocrWorkerPromise = createWorker('eng');
+    const { createWorker, OEM } = require('tesseract.js');
+    ocrWorkerPromise = createWorker('eng', OEM.LSTM_ONLY, {
+      langPath: path.resolve(__dirname, '..'), gzip: false, cacheMethod: 'none',
+    }).catch((error) => {
+      ocrWorkerPromise = null;
+      throw error;
+    });
   }
   return ocrWorkerPromise;
 }
@@ -44,6 +50,7 @@ function scheduleOcrUnload() {
 }
 
 async function ocrBuffer(buffer) {
+  clearTimeout(ocrIdleTimer);
   const worker = await getOcrWorker();
   try {
     const { data } = await worker.recognize(buffer);
@@ -141,22 +148,24 @@ class ParserService {
   static async parsePDF(buffer) {
     let parser;
     try {
+      const { PDFParse } = require('pdf-parse');
       parser = new PDFParse({ data: buffer });
-      const result = await parser.getText();
+      // Synthetic page-number footers make a multi-page scan look nonempty.
+      const result = await parser.getText({ pageJoiner: '' });
       let text = (result.text || '').trim();
 
       // Scanned/image-only PDF has no embedded text -> render pages and OCR them.
       if (!hasMeaningfulText(text)) {
         try {
-          const shot = await parser.getScreenshot({ imageBuffer: true, scale: 2 });
-          const pages = (shot && shot.pages) || [];
+          const { pages } = await parser.getInfo({ first: MAX_OCR_PAGES, parsePageInfo: true });
           let ocrText = '';
-          // Cap OCR'd pages — a huge scanned PDF shouldn't pin CPU/memory OCR-ing
-          // hundreds of pages (a résumé's signal is in the first few anyway).
-          for (const page of pages.slice(0, MAX_OCR_PAGES)) {
-            if (page && page.data) {
-              ocrText += (await ocrBuffer(Buffer.from(page.data))) + '\n';
-            }
+          for (const page of pages) {
+            const scale = Math.min(2, MAX_OCR_SIDE / Math.max(page.width, page.height));
+            const shot = await parser.getScreenshot({
+              partial: [page.pageNumber], scale, imageBuffer: true, imageDataUrl: false,
+            });
+            const data = shot.pages[0]?.data;
+            if (data) ocrText += (await ocrBuffer(data)) + '\n';
           }
           if (ocrText.trim().length > text.length) text = ocrText.trim();
         } catch (ocrErr) {

@@ -46,7 +46,8 @@ const fileFilter = (req, file, cb) => {
 const upload = multer({
   storage: storage,
   limits: {
-    fileSize: 10 * 1024 * 1024, // 10 MB limit
+    // Busboy signals the limit on equality. Reject at the first byte over 10 MiB.
+    fileSize: 10 * 1024 * 1024 + 1,
     files: 1,                   // single résumé per request
     fields: 30,                 // form fields (name, screening answers, quiz, …)
   },

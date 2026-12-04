@@ -8,15 +8,23 @@ _(code done)_ are already handled in the app — the action is yours (config/ops
 
 ## P0 — Provisioning & the two biggest risks
 
-### 1. Move off the free tier (server load)
-The free Render instance sleeps (30–50 s cold starts), caps at 512 MB, and runs
-the web server **and** the OCR/AI worker in one process. For 50 branches:
-- [ ] **Paid, always-on** web instance, **≥1 GB RAM** (OCR of large scanned PDFs is
-      memory-heavy). Start at 1–2 GB and watch memory.
-- [ ] Run the **analysis worker as a separate Render Background Worker** so OCR/AI
-      spikes can't starve live web requests. A standalone worker entrypoint
-      (`npm run worker`, with `RUN_WORKER=false` to disable it on the web tier) is
-      provided — deploy it as a second Render service pointed at the same DB.
+### 1. Verify the API, worker and queue
+
+The Vercel projects split web traffic from OCR and AI processing. The `analysis`
+daemon and the Express API run in `syd1`. Supabase holds the résumé queue rows
+and private files. See the [production deployment and rollback guide](DEPLOY.md).
+
+- [ ] Check the production API health response for `ok: true` and a connected
+      database. Review function memory and duration for file parsing and uploads.
+- [ ] Use `vercel daemons inspect analysis --project resume-analyzer-api --scope parakkat-jewels`
+      to verify exactly one ready worker in Sydney. The repository default is
+      zero. The production scaling override enables the daemon. An increase in
+      the age of pending résumés or repeated daemon restarts warrants a check of
+      worker logs, OCR memory and AI quota.
+- [ ] Monitor delivery and retries on the separate `whatsapp-resume-requests`
+      queue when bulk résumé requests are in use. Its consumer processes each
+      page within the configured 300-second function duration before continuing
+      with the next page.
 - [ ] Enable **Postgres backups** (Supabase daily backups / PITR) and confirm the
       storage bucket is backed up or reproducible.
 
@@ -31,7 +39,9 @@ secret could also decrypt them.
       key, then you can retire the fallback.
 
 ### 3. Rotate & protect the Supabase service-role key (security)
-RLS is disabled; this key is the only guard on all candidate PII.
+
+The service-role key bypasses row-level security on private candidate data.
+
 - [ ] **Rotate `SUPABASE_SERVICE_ROLE_KEY`** (it briefly lived in a tracked
       `.env.example` historically) and update the backend env.
 - [ ] Confirm it is **never** in the frontend bundle (it isn't — not `VITE_`-
@@ -60,13 +70,15 @@ random UUIDs. To complete the fix:
 ### 5. Rate-limit store for multiple instances _(code done for single instance)_
 Auth limiting is now two-layer (per-IP flood cap + per-account cap) so a branch
 behind one NAT isn't locked out. The store is in-memory (per-instance).
-- [ ] If you scale the **web tier to >1 instance**, add a shared store
+
+- [ ] For consistent limits across autoscaled Vercel functions, use a shared store
       (Upstash/Redis or a Postgres store) so limits are enforced fleet-wide.
 
 ### 6. Meta lead poll: single-writer _(code done — polling is per-instance)_
+
 - [ ] If >1 instance runs the poll, add a DB claim-lock (like the analysis queue's
-      `claimNextPending`) so leads aren't fetched twice. With a single background
-      worker this is already fine.
+      `claimNextPending`) so leads aren't fetched twice. During a hosting switch,
+      stop the old poller before enabling the new one.
 
 ### 7. Data retention (DB growth + GDPR)
 Retention is **off by default**, so candidate rows (and résumé files) accumulate
@@ -87,8 +99,8 @@ server **refuses to boot** unless `JWT_SECRET` is ≥32 chars and not a placehol
 
 - [ ] **Put a CDN/WAF in front** (Cloudflare) — real DDoS/credential-stuffing
       defense, plus caching for the frontend.
-- [ ] **RLS as defense-in-depth** — enable Row Level Security with policies so a
-      backend bug can't expose all rows even with the service key. (Larger project.)
+- [ ] **Row-level security** — verify the deployed Supabase schema has RLS enabled
+      and the restricted table grants applied after schema changes.
 - [ ] **Malware scanning** on public résumé uploads (`/public/apply`,
       `/public/lead/:token/resume`).
 - [ ] **Front-end code-splitting** — the SPA ships one ~1.3 MB JS chunk; lazy-load

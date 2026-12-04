@@ -23,13 +23,19 @@ if (!isConfigured()) {
   process.exit(1);
 }
 
-require('./services/analysisWorker')
+const worker = require('./services/analysisWorker');
+worker
   .start()
   .then(() => console.log('[worker] standalone analysis worker running'))
   .catch((e) => { console.error('[worker] failed to start:', e.message); process.exit(1); });
 
 // The worker's own timers are unref'd, so hold the process open explicitly.
 const keepAlive = setInterval(() => {}, 1 << 30);
-const shutdown = () => { clearInterval(keepAlive); console.log('[worker] shutting down'); process.exit(0); };
+const shutdown = async () => {
+  console.log('[worker] finishing in-flight work before shutdown');
+  await worker.stop();
+  clearInterval(keepAlive);
+  process.exit(0);
+};
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);

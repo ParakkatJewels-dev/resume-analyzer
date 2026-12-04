@@ -2,6 +2,7 @@ const axios = require('axios');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const { buffer: readBuffer } = require('node:stream/consumers');
 
 /**
  * Resume file storage.
@@ -24,6 +25,8 @@ const path = require('path');
 const SUPABASE_URL = (process.env.SUPABASE_URL || '').replace(/\/$/, '');
 const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_KEY || '';
 const SUPABASE_BUCKET = process.env.SUPABASE_BUCKET || 'resumes';
+const OBJECT_ROOT = SUPABASE_URL ? new URL(`${SUPABASE_URL}/storage/v1/object/`) : null;
+const STORAGE_HEADERS = { apikey: SUPABASE_KEY, Authorization: `Bearer ${SUPABASE_KEY}` };
 
 // Hard cap on a résumé download (defense against a giant-response memory blow-up).
 const MAX_DOWNLOAD_BYTES = 15 * 1024 * 1024;
@@ -39,27 +42,15 @@ const buildFileName = (originalName) => {
 
 const uploadsDir = () => path.resolve(__dirname, '../uploads');
 
-// True only for a URL that points at OUR OWN Supabase Storage object endpoint.
-// Used to gate server-side fetches so a caller-influenced URL can never make the
-// server request an arbitrary/internal host (SSRF).
-const isOwnStorageUrl = (u) => {
-  if (!SUPABASE_URL) return false;
-  try {
-    const a = new URL(u);
-    const b = new URL(SUPABASE_URL);
-    return a.origin === b.origin && a.pathname.includes('/storage/v1/object/');
-  } catch (_) {
-    return false;
-  }
-};
-
-// Extract "<bucket>/<objectPath>" from a stored Supabase public/sign URL.
+// Resolve stored public, signed, authenticated and plain object references
+// against the configured résumé bucket. Never reuse a stored query/token.
 const objectKeyFromUrl = (url) => {
-  for (const marker of ['/storage/v1/object/public/', '/storage/v1/object/sign/', '/storage/v1/object/']) {
-    const idx = url.indexOf(marker);
-    if (idx !== -1) return url.slice(idx + marker.length).split('?')[0];
-  }
-  return null;
+  if (!OBJECT_ROOT || url.origin !== OBJECT_ROOT.origin || !url.pathname.startsWith(OBJECT_ROOT.pathname)) return null;
+  const key = url.pathname.slice(OBJECT_ROOT.pathname.length).replace(/^(public|sign|authenticated)\//, '');
+  const segments = decodeURIComponent(key).split('/');
+  if (segments.shift() !== SUPABASE_BUCKET || segments.length === 0) return null;
+  if (segments.some((part) => !part || part === '.' || part === '..' || part.includes('\\'))) return null;
+  return [SUPABASE_BUCKET, ...segments].map(encodeURIComponent).join('/');
 };
 
 const uploadToSupabase = async (buffer, fileName, mimeType) => {
@@ -68,13 +59,14 @@ const uploadToSupabase = async (buffer, fileName, mimeType) => {
 
   await axios.post(uploadUrl, buffer, {
     headers: {
-      Authorization: `Bearer ${SUPABASE_KEY}`,
+      ...STORAGE_HEADERS,
       'Content-Type': mimeType || 'application/octet-stream',
       'x-upsert': 'true',
-      'Cache-Control': 'max-age=3600',
+      'Cache-Control': 'max-age=0',
     },
     maxBodyLength: Infinity,
     maxContentLength: Infinity,
+    maxRedirects: 0,
   });
 
   // Store the canonical object path. NOTE: this is the object's public-style path
@@ -129,18 +121,24 @@ class StorageService {
   static async getSignedUrl(resumeUrl, expiresIn = 60) {
     if (!resumeUrl) return null;
     if (resumeUrl.startsWith('/uploads/')) return resumeUrl; // local dev fallback
-    if (!isSupabaseConfigured()) return resumeUrl;
-    const key = objectKeyFromUrl(resumeUrl);
-    if (!key) return resumeUrl;
     try {
-      const signUrl = `${SUPABASE_URL}/storage/v1/object/sign/${key}`;
+      const url = new URL(resumeUrl);
+      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return null;
+      // Sheets may contain an externally hosted résumé. Only the browser opens it.
+      if (url.origin !== OBJECT_ROOT?.origin) return url.href;
+      const key = objectKeyFromUrl(url);
+      if (!key || !isSupabaseConfigured()) return null;
+      const signUrl = `${OBJECT_ROOT.href}sign/${key}`;
       const res = await axios.post(
         signUrl,
         { expiresIn },
-        { headers: { Authorization: `Bearer ${SUPABASE_KEY}` } }
+        { headers: STORAGE_HEADERS, maxRedirects: 0 }
       );
       const signed = res.data && (res.data.signedURL || res.data.signedUrl);
-      return signed ? `${SUPABASE_URL}/storage/v1${signed}` : null;
+      if (!signed) return null;
+      const link = new URL(signed.startsWith('/object/') ? `${SUPABASE_URL}/storage/v1${signed}` : signed, SUPABASE_URL);
+      if (!link.pathname.startsWith(`${OBJECT_ROOT.pathname}sign/`) || objectKeyFromUrl(link) !== key) return null;
+      return link.href;
     } catch (err) {
       console.error('Signed URL creation failed:', err.response?.data || err.message);
       return null;
@@ -155,24 +153,23 @@ class StorageService {
    */
   static async downloadResume(resumeUrl) {
     if (!resumeUrl) throw new Error('No resume URL to download');
-    const originalName = decodeURIComponent(resumeUrl.split('/').pop().split('?')[0]) || 'resume';
-
     if (/^https?:\/\//i.test(resumeUrl)) {
-      if (!isOwnStorageUrl(resumeUrl)) {
-        // Refuse to fetch anything that isn't our own storage (SSRF guard).
+      const key = objectKeyFromUrl(new URL(resumeUrl));
+      if (!key || !isSupabaseConfigured()) {
         throw new Error('Refusing to fetch a résumé from an untrusted URL');
       }
-      const res = await axios.get(resumeUrl, {
+      const res = await axios.get(`${OBJECT_ROOT.href}authenticated/${key}`, {
         responseType: 'arraybuffer',
         maxContentLength: MAX_DOWNLOAD_BYTES,
         maxBodyLength: MAX_DOWNLOAD_BYTES,
-        // Authenticate so this keeps working once the bucket is private.
-        headers: { Authorization: `Bearer ${SUPABASE_KEY}` },
+        maxRedirects: 0,
+        timeout: 30000,
+        headers: STORAGE_HEADERS,
       });
       return {
         buffer: Buffer.from(res.data),
         mimeType: res.headers['content-type'] || 'application/octet-stream',
-        originalName,
+        originalName: decodeURIComponent(key.split('/').pop()),
       };
     }
 
@@ -184,8 +181,9 @@ class StorageService {
       if (dest !== dir && !dest.startsWith(dir + path.sep)) {
         throw new Error('Invalid resume path');
       }
-      const buffer = fs.readFileSync(dest);
-      return { buffer, mimeType: 'application/octet-stream', originalName };
+      const buffer = await readBuffer(fs.createReadStream(dest, { end: MAX_DOWNLOAD_BYTES }));
+      if (buffer.length > MAX_DOWNLOAD_BYTES) throw new Error('Résumé exceeds the download size limit');
+      return { buffer, mimeType: 'application/octet-stream', originalName: path.basename(dest) };
     }
 
     throw new Error('Unsupported resume URL for download');
@@ -201,14 +199,11 @@ class StorageService {
   static async deleteResume(resumeUrl) {
     if (!resumeUrl) return false;
     try {
-      // Supabase URL: .../storage/v1/object/public/<bucket>/<file>
-      const marker = '/storage/v1/object/public/';
-      const idx = resumeUrl.indexOf(marker);
-      if (idx !== -1 && isSupabaseConfigured()) {
-        const bucketAndPath = resumeUrl.slice(idx + marker.length); // e.g. resumes/resume-uuid.pdf
-        const delUrl = `${SUPABASE_URL}/storage/v1/object/${bucketAndPath}`;
-        await axios.delete(delUrl, {
-          headers: { Authorization: `Bearer ${SUPABASE_KEY}` },
+      if (/^https?:\/\//i.test(resumeUrl) && isSupabaseConfigured()) {
+        const key = objectKeyFromUrl(new URL(resumeUrl));
+        if (!key) return false;
+        await axios.delete(`${OBJECT_ROOT.href}${key}`, {
+          headers: STORAGE_HEADERS, maxRedirects: 0,
         });
         return true;
       }

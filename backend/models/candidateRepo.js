@@ -899,20 +899,25 @@ const CandidateRepo = {
 
   // Leads still awaiting a résumé (no résumé yet) with a phone — for a bulk
   // WhatsApp résumé-request send. Optionally scoped to one job.
-  async listLeadsAwaitingResume(jobId) {
-    const data = await fetchAllRows(() => {
-      let q = getClient()
-        .from(TABLE)
-        .select('id, name, phone, job_id, resume_upload_token')
-        .is('resume_url', null)
-        .is('deleted_at', null)
-        .in('source', ['Lead', 'Sheet']);
-      if (jobId) q = q.eq('job_id', jobId);
-      return q.order('created_at', { ascending: false }).order('id', { ascending: true });
-    });
-    return data
-      .filter((r) => r.phone && r.resume_upload_token)
-      .map((r) => ({ _id: r.id, name: r.name, phone: r.phone, jobId: r.job_id, resumeUploadToken: r.resume_upload_token }));
+  async listBulkRequestPage({ jobId, startedAt, cursor }, limit, includeCount = false) {
+    let q = getClient()
+      .from(TABLE)
+      .select('id, name, phone, job_id, resume_upload_token, resume_requested_at, created_at',
+        includeCount ? { count: 'exact' } : {})
+      .is('resume_url', null)
+      .is('deleted_at', null)
+      .neq('phone', '')
+      .neq('resume_upload_token', '')
+      .in('source', ['Lead', 'Sheet'])
+      .lte('created_at', startedAt);
+    if (jobId) q = q.eq('job_id', jobId);
+    if (cursor) {
+      q = q.or(`created_at.lt.${cursor.createdAt},and(created_at.eq.${cursor.createdAt},id.gt.${cursor.id})`);
+    }
+    const { data, error, count } = await q.order('created_at', { ascending: false })
+      .order('id', { ascending: true }).limit(limit);
+    if (error) throw error;
+    return { leads: data || [], count };
   },
 
   async existsForJobEmail(jobId, email) {

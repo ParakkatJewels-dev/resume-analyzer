@@ -1,3 +1,4 @@
+const { waitUntil } = require('@vercel/functions');
 const JobRepo = require('../models/jobRepo');
 const CandidateRepo = require('../models/candidateRepo');
 const SettingsRepo = require('../models/settingsRepo');
@@ -10,9 +11,10 @@ const EmbeddingService = require('../services/embeddingService');
 // path). Called after create/update so recommendations reflect the latest role
 // text; failures are swallowed (recommendations fall back to keyword matching).
 const syncJobEmbedding = (job) => {
-  EmbeddingService.embedJob(job)
+  const saved = EmbeddingService.embedJob(job)
     .then((emb) => emb && JobRepo.setEmbedding(job._id, emb.vector, emb.model))
     .catch((e) => console.error('[job embedding] skipped for', job._id, '-', e.message));
+  waitUntil(saved);
 };
 
 // Resolve the AI provider/key configured through Settings (same as candidate

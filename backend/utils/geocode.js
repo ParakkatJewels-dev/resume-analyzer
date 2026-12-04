@@ -14,8 +14,10 @@
 //     path never blocks on a slow network call; distance appears for a location
 //     once it's resolved (the candidate list auto-refreshes).
 
+const { waitUntil } = require('@vercel/functions');
 const USER_AGENT = 'ParakkatATS/1.0 (recruitment distance filter)';
 const MIN_INTERVAL_MS = 1100; // Nominatim usage policy: ≤ 1 request / second
+const WARM_BATCH_MS = 15_000;
 
 const norm = (s) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
 const sleep = (ms) => new Promise((r) => {
@@ -28,7 +30,7 @@ const sleep = (ms) => new Promise((r) => {
 const cache = new Map();
 const queued = new Set(); // locations waiting in / moving through the queue
 const queue = [];
-let pumping = false;
+let activeBatch = null;
 
 // Lazily create the geocoder (so tests can inject a fake before first use, and
 // the package isn't required until actually needed).
@@ -38,6 +40,7 @@ function geocoder() {
     const NodeGeocoder = require('node-geocoder');
     geocoderInstance = NodeGeocoder({
       provider: process.env.GEOCODER_PROVIDER || 'openstreetmap',
+      timeout: 10_000,
       headers: { 'User-Agent': USER_AGENT },
     });
   }
@@ -86,26 +89,24 @@ function warm(locations) {
     queued.add(key);
     queue.push(key);
   }
-  pump();
+  if (!activeBatch && queue.length) {
+    activeBatch = pump()
+      .catch((err) => console.error('Geocoding cache warm failed:', err.message))
+      .finally(() => { activeBatch = null; });
+  }
+  if (activeBatch) waitUntil(activeBatch);
 }
 
 async function pump() {
-  if (pumping) return;
-  pumping = true;
-  try {
-    while (queue.length) {
-      const key = queue.shift();
-      if (cache.has(key)) { queued.delete(key); continue; }
-      try {
-        cache.set(key, toCoords(await geocoder().geocode(key)));
-      } catch (_) {
-        // transient — leave uncached so a future warm() retries it
-      }
-      queued.delete(key);
-      await sleep(MIN_INTERVAL_MS); // respect the rate limit
-    }
-  } finally {
-    pumping = false;
+  // A job can contain thousands of locations. On Vercel, later distance
+  // queries continue warming the remaining locations in this instance.
+  const deadline = process.env.VERCEL === '1' ? Date.now() + WARM_BATCH_MS : Infinity;
+  while (queue.length && Date.now() < deadline) {
+    const key = queue.shift();
+    if (cache.has(key)) { queued.delete(key); continue; }
+    await geocodeOne(key);
+    queued.delete(key);
+    await sleep(MIN_INTERVAL_MS); // respect the rate limit
   }
 }
 

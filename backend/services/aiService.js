@@ -273,6 +273,10 @@ class AIService {
       e = new Error(`The ${provider} model "${model}" is unavailable. Choose another AI model in Settings and try again.`);
       e.status = 400;
       e.code = 'AI_MODEL_UNAVAILABLE';
+    } else if (provider === 'gemini' && status === 400 && /user location is not supported/i.test(apiMsg)) {
+      e = new Error('Google reports that the Gemini API is unavailable for this request location. Check Gemini API availability for your project, or choose another provider in Settings.');
+      e.status = 400;
+      e.code = 'AI_LOCATION_UNSUPPORTED';
     } else if (status === 401 || status === 403 || (status === 400 && /api[\s_-]?key|unauthor|permission/i.test(apiMsg))) {
       e = new Error(`The ${provider} API key is invalid or unauthorized. Update it in Settings and try again.`);
       e.status = 400;

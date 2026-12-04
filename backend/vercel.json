@@ -1,0 +1,28 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "express",
+  "regions": ["syd1"],
+  "rewrites": [
+    { "source": "/api/:path((?!queues/).*)", "destination": "/index" }
+  ],
+  "functions": {
+    "server.js": {
+      "includeFiles": "{eng.traineddata,node_modules/@napi-rs/canvas*/**,node_modules/tesseract.js/src/**,node_modules/tesseract.js-core/*lstm*,node_modules/pdf-parse/dist/worker/**}"
+    },
+    "api/queues/whatsapp-resume-requests.js": {
+      "maxDuration": 300,
+      "experimentalTriggers": [
+        { "type": "queue/v2beta", "topic": "whatsapp-resume-requests" }
+      ]
+    }
+  },
+  "daemons": {
+    "analysis": {
+      "root": ".",
+      "entrypoint": "Dockerfile.worker",
+      "instances": { "syd1": 0 },
+      "resources": { "requests": { "memory": "2Gi" } },
+      "terminationGracePeriodSeconds": 300
+    }
+  }
+}

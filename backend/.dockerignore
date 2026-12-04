@@ -1,0 +1,17 @@
+*
+!package.json
+!package-lock.json
+!worker.js
+!eng.traineddata
+!config/
+!models/
+!services/
+!utils/
+config/*
+models/*
+services/*
+utils/*
+!config/*.js
+!models/*.js
+!services/*.js
+!utils/*.js

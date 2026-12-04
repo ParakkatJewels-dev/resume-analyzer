@@ -9,6 +9,7 @@ const { issueQuizTicket, readQuizTicket } = require('../utils/quizTicket');
 const CandidateMatcher = require('../services/candidateMatcher');
 const WhatsApp = require('../services/whatsappService');
 const WhatsAppInbound = require('../services/whatsappInbound');
+const { waitUntil } = require('@vercel/functions');
 
 const resolveAiConfig = async () => {
   try {
@@ -383,11 +384,12 @@ exports.receiveWhatsAppWebhook = async (req, res) => {
   if (!WhatsApp.verifyWebhookSignature(settings.whatsappAppSecret, req.rawBody, sig)) {
     return res.sendStatus(403); // forged / unsigned — reject
   }
-  // Ack immediately (Meta requires a fast 200 or it retries), then process out of band.
-  res.sendStatus(200);
-  WhatsAppInbound.handleWebhook(settings, req.body).catch((e) =>
+  // Register the work before acknowledging so Vercel keeps the invocation
+  // alive while the media is downloaded and the résumé is queued.
+  waitUntil(WhatsAppInbound.handleWebhook(settings, req.body).catch((e) =>
     console.error('[whatsapp inbound] webhook handling failed:', e.message)
-  );
+  ));
+  return res.sendStatus(200);
 };
 
 // @desc    Attach a résumé to a Meta lead via its upload token → triggers analysis

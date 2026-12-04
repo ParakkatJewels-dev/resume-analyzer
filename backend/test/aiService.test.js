@@ -189,6 +189,7 @@ test('providerError classifies HTTP failures into friendly, coded errors', () =>
 
   assert.equal(AIService.providerError(fakeErr(403), 'gemini').code, 'AI_KEY_INVALID');
   assert.equal(AIService.providerError(fakeErr(400, 'invalid api key'), 'openai').code, 'AI_KEY_INVALID');
+  assert.equal(AIService.providerError(fakeErr(400, 'User location is not supported for the API use.'), 'gemini').code, 'AI_LOCATION_UNSUPPORTED');
 
   const rate = AIService.providerError(fakeErr(429), 'nvidia');
   assert.equal(rate.code, 'AI_RATE_LIMIT');

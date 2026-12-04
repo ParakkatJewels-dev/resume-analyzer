@@ -15,8 +15,12 @@ const ResumeValidator = require('./resumeValidator');
 // analysis, and stores the result — off the web request thread. On a single
 // Render instance this keeps OCR/AI/rate-limit latency out of every upload.
 let running = false;
-let timer = null;
+let stopping = false;
+const timers = new Map();
+const active = new Set();
 const IDLE_MS = 3000;
+const STALE_MINUTES = 10;
+let nextRecovery = Date.now() + STALE_MINUTES * 60000;
 
 const resolveAiConfig = async () => {
   try {
@@ -167,27 +171,49 @@ async function processOne(row) {
 }
 
 async function tick() {
-  if (running) return;
+  if (running || stopping) return;
   running = true;
   try {
-    let claimed;
     // Drain the queue one at a time (keeps memory/CPU bounded on small hosts).
-    // eslint-disable-next-line no-cond-assign
-    while ((claimed = await CandidateRepo.claimNextPending())) {
+    while (!stopping) {
+      // A crash can leave a fresh claim. Reclaim it after the previous worker's
+      // shutdown window, between jobs so this instance never resets its own claim.
+      if (Date.now() >= nextRecovery) {
+        nextRecovery = Date.now() + STALE_MINUTES * 60000;
+        const count = await CandidateRepo.resetStaleProcessing(STALE_MINUTES);
+        if (count) console.log('[worker] reclaimed', count, 'stale processing candidate(s)');
+        if (stopping) break;
+      }
+      const claimed = await CandidateRepo.claimNextPending();
+      if (!claimed) break;
       await processOne(claimed);
     }
   } catch (err) {
     console.error('[worker] tick error:', err.message);
   } finally {
     running = false;
-    schedule();
+    schedule(tick, IDLE_MS);
   }
 }
 
-function schedule() {
-  if (timer) clearTimeout(timer);
-  timer = setTimeout(tick, IDLE_MS);
-  if (timer.unref) timer.unref();
+function schedule(task, delay) {
+  if (stopping) return;
+  clearTimeout(timers.get(task));
+  const timer = setTimeout(async () => {
+    timers.delete(task);
+    const work = task();
+    active.add(work);
+    try { await work; } finally { active.delete(work); }
+  }, delay);
+  timer.unref();
+  timers.set(task, timer);
+}
+
+async function stop() {
+  stopping = true;
+  for (const timer of timers.values()) clearTimeout(timer);
+  timers.clear();
+  await Promise.allSettled(active);
 }
 
 // --- GDPR data retention -----------------------------------------------------
@@ -195,7 +221,6 @@ function schedule() {
 // (Settings → Data & Privacy). Off by default (retentionDays = 0). 'Hired'
 // candidates are always kept. Résumé files are removed too.
 const RETENTION_INTERVAL_MS = 6 * 60 * 60 * 1000; // every 6 hours
-let retentionTimer = null;
 
 async function runRetention() {
   try {
@@ -219,9 +244,7 @@ async function runRetention() {
   } catch (err) {
     console.error('[retention] failed:', err.message);
   } finally {
-    if (retentionTimer) clearTimeout(retentionTimer);
-    retentionTimer = setTimeout(runRetention, RETENTION_INTERVAL_MS);
-    if (retentionTimer.unref) retentionTimer.unref();
+    schedule(runRetention, RETENTION_INTERVAL_MS);
   }
 }
 
@@ -231,40 +254,35 @@ async function runRetention() {
 // configures the Meta token/page in Settings. Runs per-instance; if hosting ever
 // scales past one instance, add a DB claim/lock to avoid double-polling.
 const LEAD_POLL_INTERVAL_MS = 5 * 60 * 1000; // every 5 minutes
-let leadTimer = null;
+let lastPollConfigured;
 
 async function runLeadPolling() {
   try {
     const s = await SettingsRepo.get();
-    if (MetaLeads.isConfigured(s)) {
-      const summary = await LeadIngestion.syncAll(s);
-      if (summary.created) console.log(`[leads] ingested ${summary.created} new lead(s), ${summary.whatsapp} WhatsApp request(s)`);
-      if (summary.errors && summary.errors.length) console.error('[leads] sync errors:', summary.errors.join(' | '));
+    if (!MetaLeads.isConfigured(s)) {
+      if (lastPollConfigured !== false) console.log('[leads] Meta poll skipped because the page ID or access token is missing');
+      lastPollConfigured = false;
+      return;
     }
-  } catch (err) {
-    console.error('[leads] polling failed:', err.message);
+    const { jobsSynced, created, skipped, whatsapp, errors } = await LeadIngestion.syncAll(s);
+    const counts = { jobsChecked: jobsSynced, leadsCreated: created, leadsSkipped: skipped, whatsappSent: whatsapp, errors: errors.length };
+    if (errors.length) console.error('[leads] Meta poll finished with errors', counts);
+    else if (!lastPollConfigured || created || skipped) console.log('[leads] Meta poll completed', counts);
+    lastPollConfigured = true;
+  } catch {
+    console.error('[leads] Meta poll failed before a summary was available');
   } finally {
-    if (leadTimer) clearTimeout(leadTimer);
-    leadTimer = setTimeout(runLeadPolling, LEAD_POLL_INTERVAL_MS);
-    if (leadTimer.unref) leadTimer.unref();
+    schedule(runLeadPolling, LEAD_POLL_INTERVAL_MS);
   }
 }
 
 async function start() {
-  try {
-    const n = await CandidateRepo.resetStaleProcessing(10);
-    if (n) console.log('[worker] reclaimed', n, 'stale processing candidate(s)');
-  } catch (err) {
-    console.error('[worker] startup recovery failed:', err.message);
-  }
   console.log('[worker] résumé-analysis worker started');
-  schedule();
+  schedule(tick, IDLE_MS);
   // Kick off the retention sweep shortly after boot, then every 6h.
-  const rt = setTimeout(runRetention, 30000);
-  if (rt.unref) rt.unref();
+  schedule(runRetention, 30000);
   // Kick off Meta lead polling shortly after boot, then every 5 min.
-  const lt = setTimeout(runLeadPolling, 45000);
-  if (lt.unref) lt.unref();
+  schedule(runLeadPolling, 45000);
 }
 
-module.exports = { start, tick, runRetention, runLeadPolling };
+module.exports = { start, stop, tick, runRetention, runLeadPolling };

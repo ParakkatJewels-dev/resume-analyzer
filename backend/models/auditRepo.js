@@ -1,3 +1,4 @@
+const { waitUntil } = require('@vercel/functions');
 const { getClient } = require('../config/supabase');
 
 const TABLE = 'audit_log';
@@ -16,26 +17,36 @@ const toApi = (row) =>
     createdAt: row.created_at,
   };
 
+async function insertAuditEvent(actor, action, { entityType, entityId, summary, meta, eventId } = {}) {
+  try {
+    const row = {
+      actor_id: actor?.id || actor?._id || null,
+      actor_name: actor?.name || 'System',
+      actor_role: actor?.role || null,
+      action,
+      entity_type: entityType || null,
+      entity_id: entityId != null ? String(entityId) : null,
+      summary: summary || null,
+      meta: meta || {},
+    };
+    const table = getClient().from(TABLE);
+    const { error } = eventId
+      ? await table.upsert({ ...row, id: eventId }, { onConflict: 'id', ignoreDuplicates: true })
+      : await table.insert(row);
+    if (error) throw error;
+  } catch (err) {
+    console.error('Audit log write failed:', err.message);
+  }
+}
+
 const AuditRepo = {
   toApi,
 
-  // Fire-and-forget audit write. NEVER throws into the caller — an audit failure
-  // must not break the primary request. Call WITHOUT await from controllers.
-  async log(actor, action, { entityType, entityId, summary, meta } = {}) {
-    try {
-      await getClient().from(TABLE).insert({
-        actor_id: actor?.id || actor?._id || null,
-        actor_name: actor?.name || 'System',
-        actor_role: actor?.role || null,
-        action,
-        entity_type: entityType || null,
-        entity_id: entityId != null ? String(entityId) : null,
-        summary: summary || null,
-        meta: meta || {},
-      });
-    } catch (err) {
-      console.error('Audit log write failed:', err.message);
-    }
+  // Let the response finish while the function completes the audit write.
+  log(actor, action, details) {
+    const write = insertAuditEvent(actor, action, details);
+    waitUntil(write);
+    return write;
   },
 
   // Paginated, filterable list (newest first).

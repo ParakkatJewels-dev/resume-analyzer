@@ -1,143 +1,81 @@
-# Deployment — Backend on Render, Frontend on Vercel
+# Production deployment
 
-The app is split into two deployables:
+| Component | Project and root | Production destination |
+| --- | --- | --- |
+| Careers site and staff dashboard | Vercel `parakkat-jewels/resume-analyzer`, root `frontend` | `https://careers.parakkatjewels.com` |
+| Express API, résumé worker and WhatsApp queue | Vercel `parakkat-jewels/resume-analyzer-api`, root `backend` | `https://resume-analyzer-api-tau.vercel.app`, region `syd1` |
+| Database and private résumé files | Existing Supabase project | Postgres and the configured Storage bucket |
 
-- **backend/** → Render (Node web service)
-- **frontend/** → Vercel (Vite static site)
+Both Vercel projects use the same repository. The frontend uses the Vite preset, build command `npm run build`, output directory `dist`, and the SPA routes in `frontend/vercel.json`. The backend uses the Express preset and `backend/vercel.json`. The Vercel HTTP function imports `backend/server.js`. The separate `analysis` daemon runs `backend/worker.js` from `Dockerfile.worker`.
 
-Data + résumé storage live in **Supabase**. Deploy the backend first so you have
-its URL for the frontend, then come back and set `CLIENT_URL`/`APP_URL`.
+## Production configuration
 
----
+Set the following values in the **API project's Production environment**. Keep secret values in the provider dashboards or your secret manager. Use the same production credentials across the API and worker during the migration.
 
-## 0. Prerequisites
+| Variable | Production value or purpose |
+| --- | --- |
+| `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_BUCKET` | Existing Supabase project and private bucket. The service-role key is server-side only. |
+| `JWT_SECRET` | Existing signing secret, used for staff and applicant sessions. |
+| `SETTINGS_ENC_KEY`, `SETTINGS_ENC_KEY_OLD` | Preserve the current encryption key and any configured legacy key so the worker and API can decrypt saved credentials. If production uses the JWT fallback, preserve that signing secret. |
+| `CLIENT_URL`, `APP_URL` | Allow the careers origin in `CLIENT_URL`. Set `APP_URL` to `https://careers.parakkatjewels.com` for password resets and applicant links. |
+| `ALLOW_VERCEL_PREVIEWS` | `false` in production. Add any specifically trusted browser origins to the comma-separated `CLIENT_URL`. |
+| `RESEND_API_KEY`, `EMAIL_FROM` | Preserve the configured mail credential and verified sender for invitations and password resets. |
+| `AI_PROVIDER` and provider-specific keys or model overrides | Carry over any active environment fallback. AI, Meta and WhatsApp credentials managed in Settings are already in Supabase. |
+| `VERCEL_SUPPORT_LARGE_REQUEST_BODY` | `1`. The API project's Fluid compute and Performance 4 GB function memory enable the 20 MiB request-body beta. This supports the existing 10 MiB multipart upload routes. |
 
-- Code pushed to GitHub (Render and Vercel both deploy from Git).
-- Supabase project with the schema applied and an admin seeded:
-  ```bash
-  cd backend
-  npm run db:migrate     # applies db/schema.sql, including the RLS lockdown
-  npm run seed:admin
-  ```
-- `.env` is **not** committed (gitignored) — you re-enter these values as
-  environment variables in each dashboard.
+The **frontend project's Production environment** uses `VITE_API_URL=https://resume-analyzer-api-tau.vercel.app`. Supply only the origin. The frontend appends `/api`. Vite embeds this public value during the build, so a change requires a frontend redeploy. Keep all backend secrets out of `VITE_*`, client code, build output, Git and logs.
 
-### Security steps that are NOT environment variables
+Changes to API environment variables require a new API deployment. CLI-only `DATABASE_URL` and `ADMIN_*` are for migrations and initial provisioning. Keep those in the provisioning environment. [Vercel request-body limits](https://vercel.com/docs/functions/limitations#request-body-size)
 
-Both of these are easy to miss and neither is enforced by code:
+## Deploy and verify the API
 
-1. **Run the migration.** `db/schema.sql` ends with a ROW LEVEL SECURITY section
-   that enables RLS on every table and revokes the `anon`/`authenticated`
-   grants. Until it runs, Supabase's *publishable* anon key has full read/write
-   on every table — candidates, applicants, users, settings, audit log —
-   bypassing the app's auth entirely. The backend uses the service-role key,
-   which bypasses RLS, so nothing in the app changes.
-2. **Set the `resume` storage bucket to PRIVATE** (Supabase → Storage → bucket →
-   Public = off). Résumés are PII. The app never hands out a permanent object
-   URL; it mints short-lived signed URLs behind authenticated, ownership-checked
-   endpoints. A public bucket makes every résumé directly downloadable by URL.
+1. Deploy the API project with the production settings above. Retain the existing frontend deployment and the working Render service during the handoff.
+2. Check `GET https://resume-analyzer-api-tau.vercel.app/api/health`. Confirm the JSON fields `ok` and `database.connected` both read `true`. From the careers origin, verify a protected route accepts an existing staff session and an unsigned request receives HTTP 401. Record the previous production frontend deployment and API origin for rollback.
+3. Exercise the multipart path with an authorized test application and a valid résumé larger than 4.5 MB and within the 10 MiB app limit. Verify its signed download works. A function-level 413 can indicate that large request bodies are disabled in the deployed API environment.
 
----
+## Hand off background work
 
-## 1. Backend → Render
+The daemon claims one pending résumé at a time from Supabase. It handles OCR, scoring, periodic Meta lead polling and data retention. The manifest starts with **zero** instances so deploying the API alone cannot start a second production poller. The API also publishes bulk WhatsApp requests to the separate `whatsapp-resume-requests` queue. Its function processes a bounded page of leads per invocation and queues the next page.
 
-1. Render dashboard → **New → Blueprint** and point it at this repo (uses the
-   included `render.yaml`), or **New → Web Service** with these settings:
-   - **Root Directory:** `backend`
-   - **Runtime:** Node
-   - **Build Command:** `npm ci`
-   - **Start Command:** `npm start`
-   - **Health Check Path:** `/api/health`
+1. Inspect the old worker and let any active résumé, lead poll and bulk send finish. Disable the Render in-process worker with `RUN_WORKER=false` and redeploy Render. If the old worker is a standalone Render service, stop that worker instead. Confirm it stopped before enabling the Vercel daemon. New unclaimed résumés remain pending in Supabase through the handoff.
+2. With a Vercel CLI version that supports `daemons`, scale the API project's production worker to exactly one instance in Sydney and inspect readiness.
 
-2. **Environment variables** (Environment tab):
+   ```sh
+   vercel daemons scale analysis syd1=1 --project resume-analyzer-api --scope parakkat-jewels
+   vercel daemons inspect analysis --project resume-analyzer-api --scope parakkat-jewels
+   ```
 
-   | Key | Value | |
-   |-----|-------|---|
-   | `NODE_ENV` | `production` | **required** |
-   | `JWT_SECRET` | **a NEW random string** — `openssl rand -base64 48` | **required** |
-   | `SUPABASE_URL` | `https://<ref>.supabase.co` | **required** |
-   | `SUPABASE_SERVICE_ROLE_KEY` | your service-role key | **required** |
-   | `SUPABASE_BUCKET` | `resume` | **required** |
-   | `CLIENT_URL` | your Vercel URL (set in step 3) | **required** |
-   | `APP_URL` | your Vercel URL (set in step 3) | **required** |
-   | `SETTINGS_ENC_KEY` | a second random string | recommended |
-   | `RESEND_API_KEY` | your Resend key | recommended |
-   | `EMAIL_FROM` | verified sender on your domain | recommended |
-   | `ALLOW_VERCEL_PREVIEWS` | `false` | recommended |
-   | `NODE_VERSION` | `20` | |
-   | `AI_PROVIDER` + a key | optional — normally set in-app instead | |
+3. Confirm one ready instance in `syd1`, zero in other regions, and a test résumé progressing from `pending` to a saved analysis. Include a scanned PDF or image to exercise the OCR worker. The health response covers the API and database. Worker readiness and a completed job verify the rest of the path.
 
-   > **The server refuses to start** if `NODE_ENV=production` and either
-   > `CLIENT_URL` or `APP_URL` is blank. That is deliberate: blank used to fail
-   > silently in the browser (CORS) and in email (dead reset links). If the
-   > deploy exits at boot, read the log — it names the missing variable.
+The scaling override persists across deployments. Resetting the override restores the manifest's zero-instance setting. [Vercel daemon management](https://vercel.com/docs/cli/daemons#scale)
 
-   > Do **not** set `PORT` (Render provides it), `DATABASE_URL` (only needed
-   > locally for `db:migrate`), or `ADMIN_*` (only read by `seed:admin` — it
-   > would leave a plaintext password in the environment).
+## Switch traffic and integrations
 
-   > Generate a **new** `JWT_SECRET` here rather than reusing a local one. It
-   > signs every staff and applicant session; anyone who knows it can forge an
-   > Admin login.
+1. Set the production `VITE_API_URL` in the frontend project and redeploy it. Check an actual browser request from the careers site reaches the Vercel API. Verify staff sign-in, applicant portal access, résumé upload, and the staff analysis result.
+2. If inbound WhatsApp résumés are enabled, update the Meta app's callback to `https://resume-analyzer-api-tau.vercel.app/api/public/whatsapp/webhook`. Reuse the verify token and app secret already configured in Settings. Confirm the callback challenge, the `messages` subscription and an authorized test message. Browser traffic and the Meta callback switch independently. See [WhatsApp setup](WHATSAPP_SETUP.md).
+3. Update any external uptime monitor or integration pinned to the Render hostname. Verify configured email links still lead to the careers site, and confirm a queued bulk WhatsApp request reaches completion with authorized test recipients before retiring the old service.
 
-3. Deploy. Note the service URL, e.g. `https://parakkat-ats-api.onrender.com`.
-   Check it: `GET /api/health` should return JSON with `"ok": true` (it reports
-   real database reachability).
+## Rollback to Render
 
----
+The previous production API origin is `https://resume-analyzer-vb6z.onrender.com`. The Render Blueprint is retained in `render.yaml`. It runs `npm ci` and `npm start` with root directory `backend`, and reports database connectivity at `/api/health`.
 
-## 2. Frontend → Vercel
+1. Restore or resume the Render API with its existing production environment and `RUN_WORKER=false`. Verify database connectivity. Allow already accepted bulk WhatsApp pages on Vercel to drain before retiring their queue consumer.
+2. Scale the Vercel daemon to zero. Use the inspect command above and wait for zero running instances before re-enabling exactly one Render worker. Restore `RUN_WORKER=true` and redeploy Render for the original in-process setup, or start the previously configured standalone worker.
 
-1. Vercel → **Add New → Project** → import this repo.
-2. Settings:
-   - **Root Directory:** `frontend`
-   - Framework preset **Vite** is auto-detected (build `npm run build`, output `dist`).
-   - `frontend/vercel.json` already handles SPA routing (deep links / refresh).
-3. **Environment variable:**
+   ```sh
+   vercel daemons scale analysis syd1=0 --project resume-analyzer-api --scope parakkat-jewels
+   ```
 
-   | Key | Value |
-   |-----|-------|
-   | `VITE_API_URL` | your Render origin, **no** trailing slash and **no** `/api` — e.g. `https://parakkat-ats-api.onrender.com` |
+3. Restore the previous `VITE_API_URL` and redeploy the frontend, or roll back to the frontend deployment already built with that Render origin. Point the Meta webhook and any monitors back to Render. Verify the same authenticated requests, upload, worker result and configured callback. Both deployments use the existing Supabase rows and private files.
 
-   > The frontend appends `/api` itself, so set the origin only.
+## Supabase provisioning
 
-   > **The build fails** if `VITE_API_URL` is unset. Vite inlines it at build
-   > time, so an unset value used to ship an app that called `localhost:5000`
-   > from the user's browser. Set it *before* the first build; changing it later
-   > requires a redeploy, not just an env edit.
+For a new installation, apply the schema and seed the initial administrator from a trusted environment. An existing production database needs only migrations associated with the release. Changing API hosts uses the existing project, accounts and bucket.
 
-4. Deploy. Note the production URL, e.g. `https://parakkat-ats.vercel.app`.
+```sh
+cd backend
+npm run db:migrate
+npm run seed:admin
+```
 
----
-
-## 3. Connect the two (CORS)
-
-1. Back in Render, set **both** `CLIENT_URL` and `APP_URL` to your Vercel
-   production URL, then redeploy (saving env vars triggers one).
-   - With `ALLOW_VERCEL_PREVIEWS=false`, preview deploys (`*.vercel.app`) are
-     **not** trusted — only the exact origins in `CLIENT_URL`. If you want
-     previews to work against production, either set that flag to `true`
-     (weaker: any `*.vercel.app` site is then trusted) or add specific preview
-     URLs to `CLIENT_URL`.
-2. Open the Vercel URL, sign in with your seeded admin, confirm data loads.
-3. Re-enter the AI key in **Settings → AI** — analysis stays inert until a key
-   is configured there (or via the `AI_PROVIDER` env fallback).
-
----
-
-## Notes / gotchas
-
-- **Render free tier sleeps** after ~15 min idle; the first request then takes
-  ~30–60s to wake. It also caps memory at 512 MB, and the in-process worker runs
-  OCR (`tesseract.js`) on scanned résumés — a large scan can exhaust that. If you
-  see the worker restarting, upgrade the plan or split it into its own service
-  (`npm run worker`, with `RUN_WORKER=false` on the web service).
-- **Résumé files** go to Supabase Storage, so Render's ephemeral disk is fine —
-  nothing important is written locally.
-- **Schema changes** are not applied by Render. Edit `backend/db/schema.sql` and
-  run `npm run db:migrate` locally against `DATABASE_URL`.
-- **New env vars** require a redeploy to take effect on both platforms.
-- **Custom domain on Vercel:** add it to `CLIENT_URL` on Render (comma-separated
-  for multiple origins) and point `APP_URL` at it.
-- **Rate limits are per-instance** (in-memory). If you ever scale Render past one
-  instance, swap in a shared store or the limits multiply by instance count.
+The schema enables row-level security and revokes anonymous and authenticated access on private tables. Verify the résumé bucket is private. Authenticated, ownership-checked API routes generate short-lived signed downloads. Keep database and storage backups according to the [operations checklist](OPERATIONS.md).

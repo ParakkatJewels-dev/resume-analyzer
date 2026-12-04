@@ -12,6 +12,7 @@ const CandidateMatcher = require('../services/candidateMatcher');
 const EmbeddingService = require('../services/embeddingService');
 const WhatsApp = require('../services/whatsappService');
 const LeadIngestion = require('../services/leadIngestion');
+const BulkResumeRequests = require('../services/bulkResumeRequests');
 const { getOrCompute } = require('../utils/ttlCache');
 const { geocodeOne, peek, warm, distanceKm } = require('../utils/geocode');
 
@@ -229,34 +230,9 @@ exports.sendLeadRequests = async (req, res) => {
     if (!WhatsApp.isConfigured(settings)) {
       return res.status(400).json({ success: false, message: 'WhatsApp isn’t configured yet (Settings → Integrations).' });
     }
-    const leads = await CandidateRepo.listLeadsAwaitingResume(jobId);
-    if (!leads.length) return res.json({ success: true, queued: 0, message: 'No leads are awaiting a résumé request.' });
-
-    // Ack immediately, then send in the background: a big batch would blow the
-    // request timeout, and WhatsApp needs gentle pacing anyway.
-    res.json({ success: true, queued: leads.length, message: `Sending résumé requests to ${leads.length} lead(s) in the background. Refresh in a moment to see progress.` });
-
-    const actor = req.user;
-    (async () => {
-      const appBaseUrl = LeadIngestion._appBaseUrl();
-      const titleCache = {};
-      let sent = 0;
-      for (const l of leads) {
-        try {
-          if (titleCache[l.jobId] === undefined) {
-            const j = await JobRepo.findById(l.jobId);
-            titleCache[l.jobId] = (j && j.title) || 'the role';
-          }
-          const wa = await WhatsApp.sendResumeRequest(settings, {
-            toPhone: l.phone, name: l.name, jobTitle: titleCache[l.jobId],
-            uploadUrl: `${appBaseUrl}/u/${l.resumeUploadToken}`,
-          });
-          if (wa.sent) { sent += 1; await CandidateRepo.markResumeRequested(l._id).catch(() => {}); }
-          await new Promise((r) => setTimeout(r, 120)); // gentle pacing between sends
-        } catch (_) { /* one failure shouldn't stop the batch */ }
-      }
-      AuditRepo.log(actor, 'lead.bulk_request', { entityType: 'settings', summary: `Bulk résumé requests: sent ${sent}/${leads.length}` });
-    })().catch(() => {});
+    const queued = await BulkResumeRequests.start(jobId, req.user);
+    if (!queued) return res.json({ success: true, queued, message: 'No leads are awaiting a résumé request.' });
+    return res.json({ success: true, queued, message: `Sending résumé requests to ${queued} lead(s) in the background. Refresh in a moment to see progress.` });
   } catch (error) {
     console.error('Bulk send error:', error);
     return res.status(500).json({ success: false, message: 'Server error sending requests.' });
