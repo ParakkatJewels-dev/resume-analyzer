@@ -196,6 +196,25 @@ async function tick() {
   }
 }
 
+// One bounded pass for a scheduled caller (Vercel Cron) in place of the
+// always-on loop: reclaim abandoned claims, then analyse pending candidates one
+// at a time until the queue is empty or the time budget is spent. Whatever is
+// left stays 'pending' for the next run. The budget leaves headroom under the
+// 300-second function limit for the job already in progress.
+async function drainOnce({ budgetMs = 200000 } = {}) {
+  const deadline = Date.now() + budgetMs;
+  const reclaimed = await CandidateRepo.resetStaleProcessing(STALE_MINUTES);
+  if (reclaimed) console.log('[worker] reclaimed', reclaimed, 'stale processing candidate(s)');
+  let processed = 0;
+  while (Date.now() < deadline) {
+    const claimed = await CandidateRepo.claimNextPending();
+    if (!claimed) break;
+    await processOne(claimed);
+    processed += 1;
+  }
+  return { reclaimed, processed };
+}
+
 function schedule(task, delay) {
   if (stopping) return;
   clearTimeout(timers.get(task));
@@ -222,7 +241,7 @@ async function stop() {
 // candidates are always kept. Résumé files are removed too.
 const RETENTION_INTERVAL_MS = 6 * 60 * 60 * 1000; // every 6 hours
 
-async function runRetention() {
+async function retentionOnce() {
   try {
     const s = await SettingsRepo.get();
     const days = s.retentionDays || 0;
@@ -243,6 +262,12 @@ async function runRetention() {
     }
   } catch (err) {
     console.error('[retention] failed:', err.message);
+  }
+}
+
+async function runRetention() {
+  try {
+    await retentionOnce();
   } finally {
     schedule(runRetention, RETENTION_INTERVAL_MS);
   }
@@ -256,7 +281,7 @@ async function runRetention() {
 const LEAD_POLL_INTERVAL_MS = 5 * 60 * 1000; // every 5 minutes
 let lastPollConfigured;
 
-async function runLeadPolling() {
+async function leadPollingOnce() {
   try {
     const s = await SettingsRepo.get();
     if (!MetaLeads.isConfigured(s)) {
@@ -271,6 +296,12 @@ async function runLeadPolling() {
     lastPollConfigured = true;
   } catch {
     console.error('[leads] Meta poll failed before a summary was available');
+  }
+}
+
+async function runLeadPolling() {
+  try {
+    await leadPollingOnce();
   } finally {
     schedule(runLeadPolling, LEAD_POLL_INTERVAL_MS);
   }
@@ -285,4 +316,8 @@ async function start() {
   schedule(runLeadPolling, 45000);
 }
 
-module.exports = { start, stop, tick, runRetention, runLeadPolling };
+module.exports = {
+  start, stop, tick, runRetention, runLeadPolling,
+  // One-pass versions for scheduled (cron) hosting.
+  drainOnce, retentionOnce, leadPollingOnce,
+};

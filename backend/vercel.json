@@ -7,6 +7,7 @@
   ],
   "functions": {
     "server.js": {
+      "maxDuration": 300,
       "includeFiles": "{eng.traineddata,node_modules/@napi-rs/canvas*/**,node_modules/tesseract.js/src/**,node_modules/tesseract.js-core/*lstm*,node_modules/pdf-parse/dist/worker/**}"
     },
     "api/queues/whatsapp-resume-requests.js": {
@@ -16,13 +17,9 @@
       ]
     }
   },
-  "daemons": {
-    "analysis": {
-      "root": ".",
-      "entrypoint": "Dockerfile.worker",
-      "instances": { "syd1": 0 },
-      "resources": { "requests": { "memory": "2Gi" } },
-      "terminationGracePeriodSeconds": 300
-    }
-  }
+  "crons": [
+    { "path": "/api/internal/cron/analysis", "schedule": "*/2 * * * *" },
+    { "path": "/api/internal/cron/leads", "schedule": "*/5 * * * *" },
+    { "path": "/api/internal/cron/retention", "schedule": "17 */6 * * *" }
+  ]
 }

@@ -160,6 +160,8 @@ app.use('/api/settings', require('./routes/settingsRoutes'));
 app.use('/api/integrations', require('./routes/integrationsRoutes'));
 app.use('/api/notifications', require('./routes/notificationRoutes'));
 app.use('/api/audit', require('./routes/auditRoutes'));
+// Scheduled résumé analysis, Meta lead polling and retention (Vercel Cron).
+app.use('/api/internal/cron', require('./routes/cronRoutes'));
 
 // API status check
 app.get('/', (req, res) => {
