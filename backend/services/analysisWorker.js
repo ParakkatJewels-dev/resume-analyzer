@@ -8,6 +8,9 @@ const EmbeddingService = require('./embeddingService');
 const MetaLeads = require('./metaLeadsService');
 const LeadIngestion = require('./leadIngestion');
 const ResumeValidator = require('./resumeValidator');
+const SheetImport = require('./sheetImport');
+const VideoInterviews = require('./videoInterviewService');
+const VideoInterviewRepo = require('../models/videoInterviewRepo');
 
 // In-process background worker that drains the résumé-analysis queue. Uploads
 // enqueue a candidate with analysis_status='pending' and return instantly; this
@@ -154,6 +157,11 @@ async function processOne(row) {
       console.log('[worker] analyzed candidate', id);
     }
 
+    // Good enough for the job's threshold? Queue the video interview. Never
+    // allowed to fail the analysis that has just been stored.
+    await VideoInterviews.autoInvite(id, job).catch((err) =>
+      console.error('[worker] interview invite skipped for', id, '-', err.message));
+
     // Best-effort semantic embedding for cross-role matching. NEVER allowed to
     // fail the analysis: the candidate is already 'completed' above, and the
     // recommendation engine falls back to keyword matching without an embedding.
@@ -276,6 +284,65 @@ async function runLeadPolling() {
   }
 }
 
+// --- Google Sheet leads --------------------------------------------------------
+const SHEET_POLL_INTERVAL_MS = 2 * 60 * 1000;
+
+async function runSheetPolling() {
+  try {
+    const settings = await SettingsRepo.get();
+    if (!settings.googleServiceAccount) return;
+    for (const job of await JobRepo.listWithGoogleSheet()) {
+      if (stopping) break;
+      try {
+        const { created, whatsappSent } = await SheetImport.syncGoogleSheet(settings, job);
+        if (created) console.log('[sheets] imported', { job: job._id, created, whatsappSent });
+      } catch (err) {
+        console.error('[sheets] sync failed for job', job._id, '-', err.message);
+      }
+    }
+  } catch (err) {
+    console.error('[sheets] poll failed:', err.message);
+  } finally {
+    schedule(runSheetPolling, SHEET_POLL_INTERVAL_MS);
+  }
+}
+
+// --- Video interviews ----------------------------------------------------------
+// Separate loops, so a long recording never delays résumé analysis or invites.
+const INVITE_POLL_MS = 4000;
+const SCORING_POLL_MS = 5000;
+const SCORING_CONCURRENCY = Math.max(1, Math.min(8, parseInt(process.env.INTERVIEW_CONCURRENCY, 10) || 2));
+const INTERVIEW_SWEEP_MS = 10 * 60 * 1000;
+const shouldStop = () => stopping;
+
+async function drainInterviews(status, handle) {
+  while (!stopping) {
+    const row = await VideoInterviewRepo.claim(status);
+    if (!row) return;
+    await handle(row, { shouldStop });
+  }
+}
+
+async function runInvites() {
+  try { await drainInterviews('queued', VideoInterviews.handleInvite); }
+  catch (err) { console.error('[interview] invite loop:', err.message); }
+  finally { schedule(runInvites, INVITE_POLL_MS); }
+}
+
+async function runScoring() {
+  try {
+    await Promise.all(Array.from({ length: SCORING_CONCURRENCY }, () =>
+      drainInterviews('submitted', VideoInterviews.handleEvaluation)));
+  } catch (err) { console.error('[interview] scoring loop:', err.message); }
+  finally { schedule(runScoring, SCORING_POLL_MS); }
+}
+
+async function runInterviewSweep() {
+  try { await VideoInterviews.sweep(); }
+  catch (err) { console.error('[interview] sweep:', err.message); }
+  finally { schedule(runInterviewSweep, INTERVIEW_SWEEP_MS); }
+}
+
 async function start() {
   console.log('[worker] résumé-analysis worker started');
   schedule(tick, IDLE_MS);
@@ -283,6 +350,10 @@ async function start() {
   schedule(runRetention, 30000);
   // Kick off Meta lead polling shortly after boot, then every 5 min.
   schedule(runLeadPolling, 45000);
+  schedule(runSheetPolling, 20000);
+  schedule(runInvites, INVITE_POLL_MS);
+  schedule(runScoring, SCORING_POLL_MS);
+  schedule(runInterviewSweep, 60000);
 }
 
-module.exports = { start, stop, tick, runRetention, runLeadPolling };
+module.exports = { start, stop, tick, runRetention, runLeadPolling, runSheetPolling, runInvites, runScoring, runInterviewSweep };

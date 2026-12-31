@@ -1,0 +1,505 @@
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { useParams } from 'react-router-dom';
+import {
+  Loader2, CheckCircle2, AlertCircle, Clock, Mic, Video, Eye, ShieldCheck, RefreshCw, Square, Check,
+} from 'lucide-react';
+import api from '../services/api';
+import usePageTitle from '../hooks/usePageTitle';
+import { Proctor } from '../utils/proctor';
+
+// Candidate-facing video interview. The signed link (sent by WhatsApp or email)
+// is the credential. Questions are revealed one at a time by the server, which
+// also keeps the clock, so a refresh neither pauses nor restarts a question.
+// Recordings go from the browser straight to storage.
+
+// VP8 first: cheap to encode on low-end phones. Safari only offers MP4.
+const FORMATS = ['video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4'];
+const MIN_ANSWER_MS = 3000; // less than this left after a refresh = time is up
+
+const canRecord = () => Boolean(navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
+const messageOf = (err, fallback) => err.response?.data?.message || fallback;
+const clock = (ms) => {
+  const s = Math.max(0, Math.ceil(ms / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+};
+
+function deviceId() {
+  try {
+    const saved = localStorage.getItem('interview_device');
+    if (saved) return saved;
+    const id = crypto.randomUUID();
+    localStorage.setItem('interview_device', id);
+    return id;
+  } catch { return 'unknown'; }
+}
+
+// Plain XHR because fetch cannot report upload progress.
+const putVideo = (url, blob, type, onProgress) => new Promise((resolve, reject) => {
+  const xhr = new XMLHttpRequest();
+  xhr.open('PUT', url);
+  xhr.setRequestHeader('content-type', type);
+  xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(Math.round((e.loaded / e.total) * 100));
+  xhr.onload = () => (xhr.status < 300 ? resolve() : reject(new Error(`Upload failed (${xhr.status})`)));
+  xhr.onerror = () => reject(new Error('Upload failed'));
+  xhr.send(blob);
+});
+
+const VideoInterview = () => {
+  usePageTitle('Video interview — Parakkat Jewels');
+  const { token } = useParams();
+  const base = `/public/interview/${token}`;
+
+  // loading | invalid | offline | expired | done | welcome | check | ready | prep | recording | saving | saveError
+  const [phase, setPhase] = useState('loading');
+  const [info, setInfo] = useState(null);
+  const [index, setIndex] = useState(0);
+  const [question, setQuestion] = useState('');
+  const [left, setLeft] = useState(0);
+  const [progress, setProgress] = useState(0);
+  const [consent, setConsent] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [camera, setCamera] = useState('off'); // off | starting | on
+  const [heard, setHeard] = useState(false);
+  const [waited, setWaited] = useState(false);
+  const [tracking, setTracking] = useState('loading');
+
+  const videoRef = useRef(null);
+  const streamRef = useRef(null);
+  const proctorRef = useRef(null);
+  const recorderRef = useRef(null);
+  const answerRef = useRef(null); // { blob, type, durationMs } kept until it is saved
+
+  const load = useCallback(async () => {
+    setPhase('loading');
+    try {
+      const { data } = await api.get(base);
+      const d = data.data;
+      setInfo(d);
+      setIndex(d.currentQuestion);
+      setPhase({ done: 'done', expired: 'expired', in_progress: 'check' }[d.state] || 'welcome');
+    } catch (err) {
+      setPhase(err.response?.status === 404 ? 'invalid' : 'offline');
+    }
+  }, [base]);
+
+  useEffect(() => { load(); }, [load]);
+
+  // Release the camera when leaving the page.
+  useEffect(() => () => {
+    proctorRef.current?.destroy();
+    if (recorderRef.current?.state === 'recording') recorderRef.current.stop();
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+  }, []);
+
+  const active = ['prep', 'recording', 'saving', 'saveError'].includes(phase);
+  useEffect(() => {
+    if (!active) return undefined;
+    const warn = (e) => { e.preventDefault(); e.returnValue = ''; };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [active]);
+
+  // The <video> element is remounted between screens; keep the stream attached.
+  const attachVideo = useCallback((el) => {
+    videoRef.current = el;
+    if (!el || !streamRef.current) return;
+    el.srcObject = streamRef.current;
+    el.play().catch(() => {});
+    if (proctorRef.current) proctorRef.current.video = el;
+  }, []);
+
+  // ------------------------------------------------------------ camera check
+  const startCamera = useCallback(async () => {
+    setError('');
+    setCamera('starting');
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 20, max: 30 } },
+        audio: { echoCancellation: true, noiseSuppression: true },
+      });
+      streamRef.current = stream;
+      stream.getVideoTracks()[0].addEventListener('ended', () => {
+        // Unplugged, or permission withdrawn: save what we have, then ask again.
+        proctorRef.current?.add('camera_lost', 0);
+        streamRef.current = null;
+        setCamera('off');
+        if (recorderRef.current?.state === 'recording') recorderRef.current.stop();
+        else setPhase((p) => (p === 'ready' ? 'check' : p));
+      });
+      proctorRef.current ??= new Proctor({
+        send: (events) => api.post(`${base}/events`, { events }),
+        onStatus: setTracking,
+      });
+      attachVideo(videoRef.current);
+      proctorRef.current.start(videoRef.current);
+      setCamera('on');
+    } catch (err) {
+      setCamera('off');
+      setError({
+        NotAllowedError: 'Camera and microphone access is blocked. Allow both for this site in your browser settings, then try again.',
+        NotFoundError: 'No camera or microphone was found on this device.',
+        NotReadableError: 'Your camera is being used by another app. Close it and try again.',
+      }[err.name] || 'Could not start the camera. Please try again.');
+    }
+  }, [base, attachVideo]);
+
+  // Microphone test, plus a way forward if a check never passes on this device.
+  useEffect(() => {
+    if (phase !== 'check' || camera !== 'on') return undefined;
+    const timeout = setTimeout(() => setWaited(true), 12000);
+    const context = new (window.AudioContext || window.webkitAudioContext)();
+    const analyser = context.createAnalyser();
+    context.createMediaStreamSource(streamRef.current).connect(analyser);
+    context.resume?.();
+    const samples = new Uint8Array(analyser.fftSize);
+    const poll = setInterval(() => {
+      analyser.getByteTimeDomainData(samples);
+      if (samples.some((v) => Math.abs(v - 128) > 12)) setHeard(true);
+    }, 150);
+    return () => { clearTimeout(timeout); clearInterval(poll); context.close(); };
+  }, [phase, camera]);
+
+  const begin = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      const { data } = await api.post(`${base}/start`, { consent: true, deviceId: deviceId() });
+      proctorRef.current?.calibrate();
+      setInfo((prev) => ({ ...prev, state: 'in_progress' }));
+      setIndex(data.data.currentQuestion);
+      setPhase('ready');
+    } catch (err) {
+      if (err.response?.status === 410) load();
+      else setError(messageOf(err, 'Could not start. Check your connection and try again.'));
+    } finally { setBusy(false); }
+  };
+
+  // --------------------------------------------------------------- questions
+  const goNext = (result) => {
+    answerRef.current = null;
+    setQuestion('');
+    if (result.finished) {
+      proctorRef.current?.destroy();
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+      setPhase('done');
+      return;
+    }
+    setIndex(result.currentQuestion);
+    setPhase(streamRef.current ? 'ready' : 'check');
+  };
+
+  const complete = async (i, body) => (await api.post(`${base}/questions/${i}/complete`, body)).data.data;
+
+  const save = async () => {
+    setPhase('saving');
+    setProgress(0);
+    setError('');
+    const answer = answerRef.current;
+    try {
+      await proctorRef.current?.stop(); // events must arrive before the interview closes
+      if (answer) {
+        const { data } = await api.post(`${base}/questions/${index}/upload`, { mimeType: answer.type, durationMs: answer.durationMs });
+        await putVideo(data.data.uploadUrl, answer.blob, answer.type, setProgress);
+        goNext(await complete(index, {}));
+      } else {
+        // The time ran out while the page was closed. The video may still have
+        // been uploaded before that; if not, move on without one.
+        goNext(await complete(index, {}).catch((err) => {
+          if (err.response?.status === 409) return complete(index, { skipped: true });
+          throw err;
+        }));
+      }
+    } catch (err) {
+      if (err.response?.status === 410) {
+        answerRef.current = null;
+        load();
+        return;
+      }
+      setError(messageOf(err, 'Your answer has not been saved yet. Check your connection and try again. Your recording is safe as long as this page stays open.'));
+      setPhase('saveError');
+    }
+  };
+
+  const record = () => {
+    const type = FORMATS.find((f) => MediaRecorder.isTypeSupported(f));
+    const recorder = new MediaRecorder(streamRef.current, {
+      ...(type ? { mimeType: type } : {}), videoBitsPerSecond: 400000, audioBitsPerSecond: 64000,
+    });
+    const chunks = [];
+    const began = performance.now();
+    recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+    recorder.onstop = () => {
+      const plain = (recorder.mimeType || type || 'video/webm').split(';')[0];
+      answerRef.current = { blob: new Blob(chunks, { type: plain }), type: plain, durationMs: Math.round(performance.now() - began) };
+      saveRef.current();
+    };
+    recorder.start(1000);
+    recorderRef.current = recorder;
+    proctorRef.current?.setRecording(true);
+    setPhase('recording');
+  };
+
+  // Timers and recorder callbacks outlive the render that created them.
+  const saveRef = useRef(save);
+  const recordRef = useRef(record);
+  useEffect(() => { saveRef.current = save; recordRef.current = record; });
+
+  const timing = useRef({ prepEnds: 0, ends: 0 });
+  const showQuestion = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      const { data } = await api.post(`${base}/questions/${index}/start`);
+      const began = performance.now() - data.data.elapsedMs;
+      const prepEnds = began + info.prepSeconds * 1000;
+      timing.current = { prepEnds, ends: prepEnds + info.answerSeconds * 1000 };
+      setQuestion(data.data.question);
+      proctorRef.current?.watch(index);
+      if (timing.current.ends - performance.now() < MIN_ANSWER_MS) { await save(); return; }
+      setLeft(prepEnds - performance.now());
+      setPhase('prep');
+    } catch (err) {
+      if (err.response?.status === 410) load();
+      else setError(messageOf(err, 'Could not load the question. Check your connection and try again.'));
+    } finally { setBusy(false); }
+  };
+
+  useEffect(() => {
+    if (phase !== 'prep' && phase !== 'recording') return undefined;
+    const tick = () => {
+      const remaining = (phase === 'prep' ? timing.current.prepEnds : timing.current.ends) - performance.now();
+      setLeft(remaining);
+      if (remaining > 0) return;
+      clearInterval(timer);
+      if (phase === 'recording') {
+        if (recorderRef.current?.state === 'recording') recorderRef.current.stop();
+      } else if (streamRef.current) recordRef.current();
+      else saveRef.current(); // the camera went away during preparation
+    };
+    const timer = setInterval(tick, 200);
+    tick();
+    return () => clearInterval(timer);
+  }, [phase]);
+
+  // ------------------------------------------------------------------ screens
+  if (phase === 'loading') {
+    return <Shell><div className="flex justify-center py-12"><Loader2 size={28} className="animate-spin text-[#c5a880]" aria-label="Loading" /></div></Shell>;
+  }
+  if (phase === 'invalid') {
+    return <Shell><Notice icon={AlertCircle} title="Link not valid">This interview link is not valid. Please open the latest link we sent you on WhatsApp or by email.</Notice></Shell>;
+  }
+  if (phase === 'offline') {
+    return (
+      <Shell>
+        <Notice icon={AlertCircle} title="Could not load">Please check your internet connection.</Notice>
+        <Button onClick={load} className="mt-4"><RefreshCw size={16} /> Try again</Button>
+      </Shell>
+    );
+  }
+  if (phase === 'expired') {
+    return <Shell><Notice icon={Clock} title="This link has expired">The time to complete this interview has passed. Please contact our hiring team if you would still like to be considered.</Notice></Shell>;
+  }
+  if (phase === 'done') {
+    return (
+      <Shell>
+        <Notice icon={CheckCircle2} tone="text-emerald-600" title="Interview complete">
+          Thank you{info?.name ? `, ${info.name}` : ''}. Your answers for {info?.jobTitle} have been received. Our team will review them and contact you. You can close this page.
+        </Notice>
+      </Shell>
+    );
+  }
+
+  if (phase === 'welcome') {
+    const minutes = Math.ceil((info.questionCount * (info.prepSeconds + info.answerSeconds)) / 60) + 2;
+    return (
+      <Shell>
+        <Card>
+          <h2 className="text-xl font-semibold">Hello{info.name ? ` ${info.name}` : ''}</h2>
+          <p className="text-sm leading-relaxed mt-2">
+            This is your video interview for <strong>{info.jobTitle}</strong>. It takes about {minutes} minutes. Please finish it by{' '}
+            {new Date(info.expiresAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}.
+          </p>
+          <ul className="text-sm leading-relaxed mt-5 space-y-3">
+            <Rule icon={Video}>{info.questionCount} questions, shown one at a time. Answer by speaking to the camera.</Rule>
+            <Rule icon={Clock}>
+              {info.prepSeconds ? `You get ${info.prepSeconds} seconds to read each question. ` : ''}Recording then starts by itself, for up to {info.answerSeconds} seconds. Each question can be answered once.
+            </Rule>
+            <Rule icon={Eye}>Stay on this page, look at the screen, and be alone in a quiet, bright place.</Rule>
+          </ul>
+          <div className="mt-6 p-4 border luxury-border-thin text-[13px] leading-relaxed">
+            <p className="flex items-center gap-2 font-semibold"><ShieldCheck size={16} className="text-[#8a6d3f] dark:text-[#c5a880]" /> What we record</p>
+            <p className="mt-2">
+              Your video and voice are recorded and shared with our hiring team. AI turns your answers into text and suggests a score. During the
+              interview, your browser checks whether you leave the page, look away, or have someone with you. That check runs on your own device and only
+              notes such as “looked away for 3 seconds” are sent to us. A person reviews the result.
+            </p>
+            <label className="flex items-start gap-3 mt-4 cursor-pointer">
+              <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} className="mt-0.5 h-5 w-5 shrink-0 accent-[#8a6d3f]" />
+              <span>I agree to be recorded and assessed in this way for my job application.</span>
+            </label>
+          </div>
+          <Button onClick={() => setPhase('check')} disabled={!consent} className="mt-6">Continue</Button>
+        </Card>
+      </Shell>
+    );
+  }
+
+  if (phase === 'check') {
+    if (!canRecord()) {
+      return (
+        <Shell><Notice icon={AlertCircle} title="Open this in Chrome or Safari">This browser cannot record video. Copy your interview link and open it in Chrome or Safari.</Notice></Shell>
+      );
+    }
+    const faceOk = tracking === 'ok' || tracking === 'unavailable';
+    return (
+      <Shell>
+        <Card>
+          <h2 className="text-xl font-semibold">Check your camera and microphone</h2>
+          {info.state === 'in_progress' && <p className="text-sm mt-2">Welcome back. You will continue from question {index + 1} of {info.questionCount}.</p>}
+          {camera === 'on' ? (
+            <>
+              <Preview attach={attachVideo} className="mt-5 aspect-[4/3]" />
+              <ul className="mt-4 space-y-2 text-sm" aria-live="polite">
+                <CheckRow ok={faceOk}>
+                  {{
+                    loading: 'Getting ready…',
+                    no_face: 'We cannot see your face. Move into the light and face the camera.',
+                    multiple_faces: 'Please make sure you are alone.',
+                    unavailable: 'Camera is working',
+                  }[tracking] || 'We can see your face. Look straight at the screen.'}
+                </CheckRow>
+                <CheckRow ok={heard}>{heard ? 'Microphone is working' : 'Say “hello” to test your microphone'}</CheckRow>
+              </ul>
+              <Button onClick={begin} disabled={busy || !((heard && faceOk) || waited)} className="mt-6">
+                {busy && <Loader2 size={16} className="animate-spin" />} {info.state === 'in_progress' ? 'Continue interview' : 'Start interview'}
+              </Button>
+            </>
+          ) : (
+            <>
+              <p className="text-sm leading-relaxed mt-2">Your browser will ask for permission. Please choose Allow.</p>
+              <Button onClick={startCamera} disabled={camera === 'starting'} className="mt-6">
+                {camera === 'starting' ? <Loader2 size={16} className="animate-spin" /> : <Video size={16} />} Turn on camera and microphone
+              </Button>
+            </>
+          )}
+          <ErrorText>{error}</ErrorText>
+        </Card>
+      </Shell>
+    );
+  }
+
+  if (phase === 'ready') {
+    return (
+      <Shell>
+        <Card>
+          <Step index={index} count={info.questionCount} />
+          <h2 className="text-xl font-semibold mt-3">{index === 0 ? 'Ready for the first question?' : 'Answer saved. Ready for the next one?'}</h2>
+          <p className="text-sm leading-relaxed mt-2">
+            The time starts when you press the button.{' '}
+            {info.prepSeconds ? `You will have ${info.prepSeconds} seconds to read, then recording starts by itself.` : 'Recording starts straight away.'}
+          </p>
+          <Button onClick={showQuestion} disabled={busy} className="mt-6">{busy && <Loader2 size={16} className="animate-spin" />} Show question {index + 1}</Button>
+          <ErrorText>{error}</ErrorText>
+        </Card>
+      </Shell>
+    );
+  }
+
+  if (phase === 'saving' || phase === 'saveError') {
+    return (
+      <Shell>
+        <Card>
+          <Step index={index} count={info.questionCount} />
+          {phase === 'saving' ? (
+            <div role="status">
+              <h2 className="text-xl font-semibold mt-3">Saving your answer…</h2>
+              <p className="text-sm mt-2">Please keep this page open.</p>
+              <div className="h-1.5 bg-black/10 dark:bg-white/10 mt-5"><div className="h-full bg-[#8a6d3f] transition-all" style={{ width: `${progress}%` }} /></div>
+            </div>
+          ) : (
+            <>
+              <h2 className="text-xl font-semibold mt-3">Your answer is not saved yet</h2>
+              <ErrorText>{error}</ErrorText>
+              <Button onClick={save} className="mt-6"><RefreshCw size={16} /> Try again</Button>
+            </>
+          )}
+        </Card>
+      </Shell>
+    );
+  }
+
+  const recording = phase === 'recording';
+  const warning = recording && {
+    looking_away: 'Please look at the screen',
+    no_face: 'We cannot see your face',
+    multiple_faces: 'Someone else is in view',
+  }[tracking];
+  return (
+    <Shell wide>
+      <div className="flex items-center justify-between gap-3">
+        <Step index={index} count={info.questionCount} />
+        <span className={`flex items-center gap-2 text-sm font-semibold tabular-nums ${recording ? 'text-rose-700 dark:text-rose-400' : ''}`}>
+          {recording && <span className="h-2.5 w-2.5 rounded-full bg-rose-600 animate-pulse" aria-hidden />}
+          {recording ? 'Recording' : 'Recording starts in'} {clock(left)}
+        </span>
+      </div>
+      <h2 className="text-lg sm:text-2xl font-semibold leading-snug mt-4 select-none">{question}</h2>
+      <div className="relative mt-5">
+        <Preview attach={attachVideo} className="aspect-[4/3] sm:aspect-video" />
+        {warning && (
+          <p role="status" className="absolute inset-x-0 top-0 bg-amber-300 text-black text-sm font-semibold text-center py-2">{warning}</p>
+        )}
+      </div>
+      {recording ? (
+        <Button onClick={() => recorderRef.current?.state === 'recording' && recorderRef.current.stop()} className="mt-5"><Square size={14} fill="currentColor" /> Finish answer</Button>
+      ) : (
+        <Button onClick={() => { timing.current.prepEnds = performance.now(); }} className="mt-5"><Mic size={16} /> Start answering now</Button>
+      )}
+    </Shell>
+  );
+};
+
+const Shell = ({ children, wide }) => (
+  <div className="min-h-dvh bg-luxury-gradient text-[#1c1c1c] dark:text-[#f5efe9] font-luxury flex flex-col items-center justify-center px-4 py-6 sm:py-10">
+    <main className={`w-full ${wide ? 'max-w-2xl' : 'max-w-lg'}`}>
+      <p className="text-center text-xs font-semibold tracking-wide mb-5 text-[#8a6d3f] dark:text-[#c5a880]">Parakkat Jewels · Video interview</p>
+      {children}
+    </main>
+  </div>
+);
+const Card = ({ children }) => <div className="bg-white/85 dark:bg-[#151210]/85 border luxury-border-thin p-5 sm:p-8">{children}</div>;
+const Notice = ({ icon: Icon, tone = 'text-[#8a6d3f] dark:text-[#c5a880]', title, children }) => (
+  <Card>
+    <div className="text-center">
+      <Icon className={`mx-auto mb-3 ${tone}`} size={34} />
+      <h2 className="text-xl font-semibold">{title}</h2>
+      <p className="text-sm leading-relaxed mt-2">{children}</p>
+    </div>
+  </Card>
+);
+const Button = ({ className = '', ...props }) => (
+  <button
+    type="button"
+    {...props}
+    className={`w-full min-h-12 flex items-center justify-center gap-2 px-4 py-3 bg-[#7a5f35] text-white text-sm font-semibold hover:bg-[#69512c] transition disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7a5f35] ${className}`}
+  />
+);
+const Rule = ({ icon: Icon, children }) => (
+  <li className="flex gap-3"><Icon size={18} className="shrink-0 mt-0.5 text-[#8a6d3f] dark:text-[#c5a880]" /><span>{children}</span></li>
+);
+const CheckRow = ({ ok, children }) => (
+  <li className="flex items-center gap-2.5">
+    {ok ? <Check size={18} className="text-emerald-600 shrink-0" /> : <span className="h-2 w-2 mx-[5px] rounded-full bg-amber-500 shrink-0" />}
+    <span>{children}</span>
+  </li>
+);
+const Step = ({ index, count }) => <p className="text-sm font-semibold text-[#8a6d3f] dark:text-[#c5a880]">Question {index + 1} of {count}</p>;
+const ErrorText = ({ children }) => (children ? <p role="alert" className="text-sm text-rose-700 dark:text-rose-400 mt-4 leading-relaxed">{children}</p> : null);
+// Mirrored for the candidate, as in a mirror; the recording itself is not.
+const Preview = ({ attach, className }) => (
+  <video ref={attach} muted playsInline autoPlay className={`w-full object-cover bg-black -scale-x-100 ${className}`} aria-label="Your camera" />
+);
+
+export default VideoInterview;

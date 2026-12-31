@@ -1,0 +1,94 @@
+const { test, beforeEach, afterEach, mock } = require('node:test');
+const assert = require('node:assert/strict');
+
+process.env.JWT_SECRET = 'interview-test-secret';
+process.env.APP_URL = 'https://careers.example.test';
+
+const Repo = require('../models/videoInterviewRepo');
+const CandidateRepo = require('../models/candidateRepo');
+const JobRepo = require('../models/jobRepo');
+const SettingsRepo = require('../models/settingsRepo');
+const AuditRepo = require('../models/auditRepo');
+const Ai = require('../services/interviewAi');
+const Storage = require('../services/interviewStorage');
+const WhatsApp = require('../services/whatsappService');
+const Email = require('../services/emailService');
+const Interviews = require('../services/videoInterviewService');
+
+const candidate = { _id: 'c1', jobId: 'j1', name: 'Meera', phone: '+919800000000', email: 'm@example.test', status: 'Applied', analysisStatus: 'completed', aiAnalysis: { overallScore: 80 } };
+const job = { _id: 'j1', title: 'Sales', status: 'Active', interviewConfig: { enabled: true, minScore: 70 } };
+const queued = { id: '11111111-2222-4333-8444-555555555555', job_id: 'j1', candidate_id: 'c1', status: 'queued', attempts: 1, questions: [], config: {} };
+let updates;
+
+beforeEach(() => {
+  updates = [];
+  mock.method(Repo, 'update', async (id, patch) => { updates.push(patch); return { id, ...patch }; });
+  mock.method(Repo, 'create', async (row) => ({ id: 'i1', ...row }));
+  mock.method(AuditRepo, 'log', async () => {});
+  mock.method(SettingsRepo, 'get', async () => ({}));
+  mock.method(JobRepo, 'findById', async () => job);
+  mock.method(CandidateRepo, 'findByIdApi', async () => candidate);
+  mock.method(Ai, 'buildQuestions', async () => ['Q1', 'Q2']);
+  mock.method(console, 'error', () => {});
+});
+afterEach(() => mock.restoreAll());
+
+test('autoInvite only invites eligible candidates of an active, enabled job', async () => {
+  assert.ok(await Interviews.autoInvite('c1', job));
+  assert.equal(await Interviews.autoInvite('c1', { ...job, status: 'Closed' }), null);
+  assert.equal(await Interviews.autoInvite('c1', { ...job, interviewConfig: { enabled: false } }), null);
+  for (const change of [{ aiAnalysis: { overallScore: 69 } }, { status: 'Rejected' }, { withdrawnAt: 'x' }, { analysisStatus: 'failed' }]) {
+    CandidateRepo.findByIdApi.mock.mockImplementation(async () => ({ ...candidate, ...change }));
+    assert.equal(await Interviews.autoInvite('c1', job), null, JSON.stringify(change));
+  }
+});
+
+test('an invite counts as sent when either channel works', async () => {
+  mock.method(WhatsApp, 'sendInterviewInvite', async () => ({ sent: false, error: 'no template' }));
+  mock.method(Email, 'sendVideoInterviewInvite', async () => ({ sent: true }));
+  await Interviews.handleInvite(queued);
+  assert.equal(updates.at(-1).status, 'invited');
+  assert.deepEqual(updates.at(-1).invite_channels, ['email']);
+  assert.equal(updates.at(-1).last_error, null);
+});
+
+test('an invite is retried, then left for the recruiter to share by hand', async () => {
+  mock.method(WhatsApp, 'sendInterviewInvite', async () => ({ sent: false, error: 'down' }));
+  mock.method(Email, 'sendVideoInterviewInvite', async () => ({ sent: false }));
+  await Interviews.handleInvite(queued);
+  assert.equal(updates.at(-1).status, undefined);
+  assert.ok(new Date(updates.at(-1).next_attempt_at) > new Date());
+  await Interviews.handleInvite({ ...queued, attempts: 4 });
+  assert.equal(updates.at(-1).status, 'invited');
+  assert.match(updates.at(-1).last_error, /Not delivered\. WhatsApp: down/);
+});
+
+test('without a speech-to-text key the interview completes unscored', async () => {
+  mock.method(Repo, 'listAnswers', async () => []);
+  mock.method(Repo, 'listEvents', async () => []);
+  mock.method(Ai, 'transcriptionTarget', () => null);
+  await Interviews.handleEvaluation({ ...queued, status: 'submitted', questions: ['Q1'] });
+  assert.equal(updates.at(-1).status, 'completed');
+  assert.equal(updates.at(-1).score, null);
+});
+
+test('scoring reuses saved transcripts and gives up after the last attempt', async () => {
+  mock.method(Repo, 'listAnswers', async () => [{ question_index: 0, transcript: 'saved', video_path: 'a' }, { question_index: 1, transcript: null, video_path: 'b' }]);
+  mock.method(Repo, 'listEvents', async () => []);
+  mock.method(Repo, 'updateAnswer', async () => {});
+  mock.method(Storage, 'download', async () => ({}));
+  mock.method(Ai, 'transcriptionTarget', () => ({}));
+  const transcribe = mock.method(Ai, 'transcribe', async () => 'fresh');
+  const evaluate = mock.method(Ai, 'evaluate', async () => ({ score: 75, evaluation: {} }));
+  const row = { ...queued, status: 'submitted', questions: ['Q1', 'Q2'] };
+  await Interviews.handleEvaluation(row);
+  assert.equal(transcribe.mock.callCount(), 1);
+  assert.deepEqual(evaluate.mock.calls[0].arguments[3], ['saved', 'fresh']);
+  assert.equal(updates.at(-1).score, 75);
+
+  evaluate.mock.mockImplementation(async () => { throw new Error('bad json'); });
+  await Interviews.handleEvaluation(row);
+  assert.equal(updates.at(-1).status, undefined);
+  await Interviews.handleEvaluation({ ...row, attempts: 4 });
+  assert.equal(updates.at(-1).status, 'failed');
+});

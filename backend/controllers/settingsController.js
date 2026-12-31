@@ -1,9 +1,15 @@
 const SettingsRepo = require('../models/settingsRepo');
 const AIService = require('../services/aiService');
 const AuditRepo = require('../models/auditRepo');
+const { parseServiceAccount } = require('../services/googleSheetsService');
+const { transcriptionTarget } = require('../services/interviewAi');
 
 // Mask a secret to a short hint, never revealing more than the last 4 chars.
 const mask = (s) => (s ? `${'•'.repeat(Math.max(0, String(s).length - 4))}${String(s).slice(-4)}` : '');
+
+const serviceAccountEmail = (json) => {
+  try { return json ? parseServiceAccount(json).email : ''; } catch { return ''; }
+};
 
 // Build a client-safe view of settings. The raw API key is NEVER returned —
 // only a masked hint. AI-related config (provider, model, key status) is
@@ -51,6 +57,11 @@ const sanitizeSettings = (settings, isAdmin) => {
     whatsappInboundConfigured: !!(waVerify && waSecret),
     whatsappVerifyTokenMasked: mask(waVerify),
     whatsappAppSecretMasked: mask(waSecret),
+    whatsappInterviewTemplateName: settings.whatsappInterviewTemplateName || '',
+    googleServiceAccountEmail: serviceAccountEmail(settings.googleServiceAccount),
+    transcriptionKeyMasked: mask(settings.transcriptionApiKey),
+    // Scoring needs speech-to-text, from this key or the main AI key.
+    transcriptionReady: !!transcriptionTarget(settings),
   };
 };
 
@@ -139,6 +150,7 @@ exports.updateSettings = async (req, res) => {
       metaAccessToken, metaPageId, metaGraphVersion,
       whatsappAccessToken, whatsappPhoneNumberId, whatsappTemplateName,
       whatsappVerifyToken, whatsappAppSecret,
+      whatsappInterviewTemplateName, googleServiceAccount, transcriptionApiKey,
     } = req.body;
 
     // Only an Admin may change the AI key/model, the data-retention policy, or the
@@ -146,7 +158,8 @@ exports.updateSettings = async (req, res) => {
     const touchingMetaWa =
       typeof metaAccessToken === 'string' || metaPageId !== undefined || metaGraphVersion !== undefined ||
       typeof whatsappAccessToken === 'string' || whatsappPhoneNumberId !== undefined || whatsappTemplateName !== undefined ||
-      typeof whatsappVerifyToken === 'string' || typeof whatsappAppSecret === 'string';
+      typeof whatsappVerifyToken === 'string' || typeof whatsappAppSecret === 'string' ||
+      whatsappInterviewTemplateName !== undefined || typeof googleServiceAccount === 'string' || typeof transcriptionApiKey === 'string';
     const touchingAdminOnly =
       typeof aiApiKey === 'string' || typeof aiModel === 'string' || retentionDays !== undefined || touchingMetaWa;
     if (touchingAdminOnly && req.user.role !== 'Admin') {
@@ -209,6 +222,29 @@ exports.updateSettings = async (req, res) => {
     if (typeof whatsappVerifyToken === 'string') patch.whatsappVerifyToken = String(whatsappVerifyToken).trim();
     if (typeof whatsappAppSecret === 'string') patch.whatsappAppSecret = AIService.cleanKey(whatsappAppSecret);
 
+    if (whatsappInterviewTemplateName !== undefined) patch.whatsappInterviewTemplateName = whatsappInterviewTemplateName;
+    if (typeof googleServiceAccount === 'string') {
+      try {
+        if (googleServiceAccount.trim()) parseServiceAccount(googleServiceAccount);
+      } catch (err) {
+        return res.status(400).json({ success: false, message: err.message });
+      }
+      patch.googleServiceAccount = googleServiceAccount.trim();
+    }
+    if (typeof transcriptionApiKey === 'string') {
+      const key = AIService.cleanKey(transcriptionApiKey);
+      const provider = AIService.detectProvider(key);
+      if (key && !['openai', 'gemini'].includes(provider)) {
+        return res.status(400).json({ success: false, message: 'Transcription needs an OpenAI (sk-...) or Google Gemini (AIza...) key.' });
+      }
+      try {
+        if (key) await AIService.validateKey(key, provider);
+      } catch (err) {
+        return res.status(err.status || 400).json({ success: false, message: err.message });
+      }
+      patch.transcriptionApiKey = key;
+    }
+
     const settings = await SettingsRepo.update(patch, req.user.id);
 
     // Audit the change, calling out the sensitive fields explicitly.
@@ -226,6 +262,9 @@ exports.updateSettings = async (req, res) => {
     if (whatsappTemplateName !== undefined) changed.push('WhatsApp template');
     if (typeof whatsappVerifyToken === 'string') changed.push(patch.whatsappVerifyToken ? 'WhatsApp verify token' : 'WhatsApp verify token cleared');
     if (typeof whatsappAppSecret === 'string') changed.push(patch.whatsappAppSecret ? 'WhatsApp app secret' : 'WhatsApp app secret cleared');
+    if (whatsappInterviewTemplateName !== undefined) changed.push('WhatsApp interview template');
+    if (typeof googleServiceAccount === 'string') changed.push(patch.googleServiceAccount ? 'Google service account' : 'Google service account cleared');
+    if (typeof transcriptionApiKey === 'string') changed.push(patch.transcriptionApiKey ? 'transcription key' : 'transcription key cleared');
     if (changed.length) {
       AuditRepo.log(req.user, 'settings.update', { entityType: 'settings', entityId: 'settings', summary: `Updated settings: ${changed.join(', ')}`, meta: { changed } });
     }

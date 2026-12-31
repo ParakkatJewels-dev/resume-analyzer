@@ -43,6 +43,9 @@ const toApi = (row) =>
     whatsappTemplateName: row.whatsapp_template_name || '',
     whatsappVerifyToken: decrypt(row.whatsapp_verify_token),
     whatsappAppSecret: decrypt(row.whatsapp_app_secret),
+    whatsappInterviewTemplateName: row.whatsapp_interview_template_name || '',
+    googleServiceAccount: decrypt(row.google_service_account),
+    transcriptionApiKey: decrypt(row.transcription_api_key),
     updatedBy: row.updated_by,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -104,6 +107,9 @@ const SettingsRepo = {
     if (patch.whatsappTemplateName !== undefined) row.whatsapp_template_name = String(patch.whatsappTemplateName || '').trim();
     if (patch.whatsappVerifyToken !== undefined) row.whatsapp_verify_token = encrypt(patch.whatsappVerifyToken);
     if (patch.whatsappAppSecret !== undefined) row.whatsapp_app_secret = encrypt(patch.whatsappAppSecret);
+    if (patch.whatsappInterviewTemplateName !== undefined) row.whatsapp_interview_template_name = String(patch.whatsappInterviewTemplateName || '').trim();
+    if (patch.googleServiceAccount !== undefined) row.google_service_account = encrypt(patch.googleServiceAccount);
+    if (patch.transcriptionApiKey !== undefined) row.transcription_api_key = encrypt(patch.transcriptionApiKey);
     if (userId) row.updated_by = userId;
 
     const { data, error } = await getClient()

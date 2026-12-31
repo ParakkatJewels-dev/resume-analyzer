@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import api, { API_ORIGIN } from '../services/api';
 import {
   Loader2, Plug, CheckCircle2, AlertCircle, RefreshCw, Save, Link2, MessageCircle,
-  ShieldCheck, Info,
+  ShieldCheck, Info, Sheet, Video,
 } from 'lucide-react';
 
 // Admin panel: Meta Lead Ads + WhatsApp integration. Self-contained (fetches its
@@ -26,6 +26,12 @@ const IntegrationsPanel = () => {
   const [waVerify, setWaVerify] = useState('');
   const [waAppSecret, setWaAppSecret] = useState('');
 
+  const [waInterviewTemplate, setWaInterviewTemplate] = useState('');
+  const [transcriptionKey, setTranscriptionKey] = useState('');
+  const [serviceAccount, setServiceAccount] = useState('');
+  const [sheetJob, setSheetJob] = useState('');
+  const [sheetUrl, setSheetUrl] = useState('');
+
   const flash = (type, text) => { setMsg({ type, text }); setTimeout(() => setMsg({ type: '', text: '' }), 6000); };
 
   const load = useCallback(async () => {
@@ -38,6 +44,7 @@ const IntegrationsPanel = () => {
         setMetaGraphVersion(d.metaGraphVersion || 'v21.0');
         setWaPhoneId(d.whatsappPhoneNumberId || '');
         setWaTemplate(d.whatsappTemplateName || '');
+        setWaInterviewTemplate(d.whatsappInterviewTemplateName || '');
       }
       if (j.data.success) setJobs(j.data.data || []);
     } catch {
@@ -80,6 +87,37 @@ const IntegrationsPanel = () => {
       flash(res.data.success ? 'success' : 'error', res.data.message);
     } catch (err) { flash('error', err.response?.data?.message || 'Connection test failed.'); }
     finally { setBusy(''); }
+  };
+
+  // One save/request with the shared busy + flash handling; true when it worked.
+  const run = async (name, request, done) => {
+    setBusy(name);
+    try {
+      const res = await request();
+      flash('success', done || res.data.message);
+      await load();
+      return true;
+    } catch (err) {
+      flash('error', err.response?.data?.message || 'That did not work. Please try again.');
+      return false;
+    } finally { setBusy(''); }
+  };
+
+  const saveInterview = async () => {
+    const payload = { whatsappInterviewTemplateName: waInterviewTemplate };
+    if (transcriptionKey.trim()) payload.transcriptionApiKey = transcriptionKey.trim();
+    if (await run('saveInterview', () => api.put('/settings', payload), 'Interview settings saved.')) setTranscriptionKey('');
+  };
+  const saveServiceAccount = async () => {
+    if (await run('saveSheet', () => api.put('/settings', { googleServiceAccount: serviceAccount }), 'Google access saved. Now share your sheet with the email shown.')) setServiceAccount('');
+  };
+  const linkSheet = async () => {
+    if (await run('linkSheet', () => api.post('/integrations/google-sheet/link', { jobId: sheetJob, url: sheetUrl }))) { setSheetUrl(''); setSheetJob(''); }
+  };
+  const unlinkSheet = (job) => {
+    if (window.confirm(`Stop reading the Google Sheet for "${job.title}"? Leads already imported stay.`)) {
+      run('linkSheet', () => api.post('/integrations/google-sheet/link', { jobId: job._id, url: '' }));
+    }
   };
 
   const loadForms = async () => {
@@ -205,6 +243,71 @@ const IntegrationsPanel = () => {
         <button onClick={saveWa} disabled={busy === 'saveWa'} className={`${btnPrimary} mt-3`}>
           {busy === 'saveWa' ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />} Save
         </button>
+      </div>
+
+      {/* Live Google Sheet of leads */}
+      <div className="p-4 bg-white dark:bg-darkCard border border-slate-200/60 dark:border-darkBorder rounded-2xl shadow-premium dark:shadow-premium-dark">
+        <div className="flex items-center justify-between mb-1">
+          <h3 className="text-sm font-bold text-slate-800 dark:text-slate-200 flex items-center gap-2"><Sheet size={14} className="text-emerald-500" /> Google Sheet leads</h3>
+          <span className={`text-[9px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wide ${cfg?.googleServiceAccountEmail ? 'bg-emerald-500/10 text-emerald-600 border border-emerald-500/20' : 'bg-slate-500/10 text-slate-500'}`}>
+            {cfg?.googleServiceAccountEmail ? 'Ready' : 'Not configured'}
+          </span>
+        </div>
+        <p className="text-[11px] text-slate-500 dark:text-slate-400 mb-3">New rows are imported every couple of minutes and each person gets the WhatsApp résumé request. Rows already in the sheet when you link it are imported without messaging anyone.</p>
+        {cfg?.googleServiceAccountEmail && (
+          <p className="text-[11px] text-slate-600 dark:text-slate-300 mb-3">Share each sheet as <strong>Viewer</strong> with <code className="select-all break-all">{cfg.googleServiceAccountEmail}</code></p>
+        )}
+        <Field label="Google service account key (JSON)" hint={cfg?.googleServiceAccountEmail ? 'Saved. Paste a new key only to replace it.' : 'Google Cloud → Service accounts → Keys → Add key → JSON. Paste the whole file. The Google Sheets API must be enabled.'}>
+          <textarea rows={2} value={serviceAccount} onChange={(e) => setServiceAccount(e.target.value)} placeholder='{ "type": "service_account", … }' className={`${inputCls} font-mono`} autoComplete="off" spellCheck={false} />
+        </Field>
+        <button onClick={saveServiceAccount} disabled={busy === 'saveSheet' || !serviceAccount.trim()} className={`${btnPrimary} mt-2`}>
+          {busy === 'saveSheet' ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />} Save key
+        </button>
+        {cfg?.googleServiceAccountEmail && (
+          <div className="mt-4 pt-3 border-t border-slate-100 dark:border-darkBorder space-y-2">
+            {jobs.filter((j) => j.googleSheetId).map((j) => (
+              <div key={j._id} className="flex flex-col sm:flex-row sm:items-center gap-2 p-2.5 rounded-xl border border-slate-200/70 dark:border-darkBorder/70 bg-slate-50/50 dark:bg-slate-900/30">
+                <div className="flex-1 min-w-0">
+                  <div className="text-xs font-semibold text-slate-700 dark:text-slate-200 truncate">{j.title}</div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">{j.googleSheetStatus || 'Waiting for the first sync.'}{j.googleSheetSyncedAt ? ` · ${new Date(j.googleSheetSyncedAt).toLocaleString()}` : ''}</div>
+                </div>
+                <button onClick={() => unlinkSheet(j)} disabled={busy === 'linkSheet'} className={btnGhost}>Unlink</button>
+              </div>
+            ))}
+            <div className="grid grid-cols-1 md:grid-cols-[220px_1fr_auto] gap-2 md:items-center">
+              <select aria-label="Job for the sheet" value={sheetJob} onChange={(e) => setSheetJob(e.target.value)} className={inputCls}>
+                <option value="">Choose a job</option>
+                {jobs.filter((j) => !j.googleSheetId && j.status === 'Active').map((j) => <option key={j._id} value={j._id}>{j.title}</option>)}
+              </select>
+              <input aria-label="Google Sheet link" value={sheetUrl} onChange={(e) => setSheetUrl(e.target.value)} placeholder="https://docs.google.com/spreadsheets/d/…" className={inputCls} />
+              <button onClick={linkSheet} disabled={busy === 'linkSheet' || !sheetJob || !sheetUrl.trim()} className={btnPrimary}>
+                {busy === 'linkSheet' ? <Loader2 size={13} className="animate-spin" /> : <Link2 size={13} />} Link sheet
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* AI video interviews */}
+      <div className="p-4 bg-white dark:bg-darkCard border border-slate-200/60 dark:border-darkBorder rounded-2xl shadow-premium dark:shadow-premium-dark">
+        <div className="flex items-center justify-between mb-3">
+          <h3 className="text-sm font-bold text-slate-800 dark:text-slate-200 flex items-center gap-2"><Video size={14} className="text-brand-500" /> AI video interviews</h3>
+          <span className={`text-[9px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wide ${cfg?.transcriptionReady ? 'bg-emerald-500/10 text-emerald-600 border border-emerald-500/20' : 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20'}`}>
+            {cfg?.transcriptionReady ? 'Scoring ready' : 'Scoring off'}
+          </span>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <Field label="WhatsApp interview template name" hint="An approved template with 3 body variables: {{1}} name, {{2}} role, {{3}} interview link. Leave blank to invite by email only.">
+            <input value={waInterviewTemplate} onChange={(e) => setWaInterviewTemplate(e.target.value)} placeholder="video_interview_invite" className={inputCls} />
+          </Field>
+          <Field label="Speech-to-text key" hint={cfg?.transcriptionKeyMasked ? `Saved: ${cfg.transcriptionKeyMasked}. Leave blank to keep.` : 'OpenAI or Gemini key. Not needed if your main AI key is one of these. Without it, recordings can be watched but are not scored.'}>
+            <input type="password" value={transcriptionKey} onChange={(e) => setTranscriptionKey(e.target.value)} placeholder="sk-… or AIza…" className={inputCls} autoComplete="off" />
+          </Field>
+        </div>
+        <button onClick={saveInterview} disabled={busy === 'saveInterview'} className={`${btnPrimary} mt-3`}>
+          {busy === 'saveInterview' ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />} Save
+        </button>
+        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-3">Turn interviews on, and choose questions and the minimum score, in each job’s settings.</p>
       </div>
 
       {/* Form → Job mapping */}

@@ -130,7 +130,9 @@ app.use(express.json({
 
 // Simple request logger
 app.use((req, res, next) => {
-  console.log(`[${new Date().toISOString()}] ${req.method} ${req.originalUrl}`);
+  // Interview links are credentials, so they are kept out of the logs.
+  const url = req.originalUrl.replace(/(\/public\/interview\/)[^/?]+/, '$1[link]');
+  console.log(`[${new Date().toISOString()}] ${req.method} ${url}`);
   next();
 });
 
@@ -149,11 +151,13 @@ app.use(
 );
 
 // Routes
+app.use('/api/public/interview', require('./routes/publicInterviewRoutes'));
 app.use('/api/public', require('./routes/publicRoutes'));
 app.use('/api/portal', require('./routes/portalRoutes'));
 app.use('/api/auth', require('./routes/authRoutes'));
 app.use('/api/jobs', require('./routes/jobRoutes'));
 app.use('/api/candidates', require('./routes/candidateRoutes'));
+app.use('/api/interviews', require('./routes/videoInterviewRoutes'));
 app.use('/api/analytics', require('./routes/analyticsRoutes'));
 app.use('/api/applicants', require('./routes/applicantsRoutes'));
 app.use('/api/settings', require('./routes/settingsRoutes'));

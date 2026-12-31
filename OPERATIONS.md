@@ -74,10 +74,11 @@ behind one NAT isn't locked out. The store is in-memory (per-instance).
 - [ ] For consistent limits across autoscaled Vercel functions, use a shared store
       (Upstash/Redis or a Postgres store) so limits are enforced fleet-wide.
 
-### 6. Meta lead poll: single-writer _(code done — polling is per-instance)_
+### 6. Meta lead and Google Sheet polls: single-writer _(code done — polling is per-instance)_
 
 - [ ] If >1 instance runs the poll, add a DB claim-lock (like the analysis queue's
-      `claimNextPending`) so leads aren't fetched twice. During a hosting switch,
+      `claimNextPending`) so leads aren't fetched
+      or messaged twice. This applies to the Google Sheet poll too. During a hosting switch,
       stop the old poller before enabling the new one.
 
 ### 7. Data retention (DB growth + GDPR)

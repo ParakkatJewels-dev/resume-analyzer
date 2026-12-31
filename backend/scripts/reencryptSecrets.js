@@ -21,6 +21,8 @@ async function main() {
   if (s.aiApiKey) patch.aiApiKey = s.aiApiKey;
   if (s.metaAccessToken) patch.metaAccessToken = s.metaAccessToken;
   if (s.whatsappAccessToken) patch.whatsappAccessToken = s.whatsappAccessToken;
+  if (s.googleServiceAccount) patch.googleServiceAccount = s.googleServiceAccount;
+  if (s.transcriptionApiKey) patch.transcriptionApiKey = s.transcriptionApiKey;
 
   const names = Object.keys(patch);
   if (!names.length) {

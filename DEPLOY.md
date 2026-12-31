@@ -78,4 +78,11 @@ npm run db:migrate
 npm run seed:admin
 ```
 
+### Upgrading for Google Sheets and video interviews
+
+1. Back up the database, then run `npm run db:migrate` **before** deploying this code. It adds columns and tables, and creates the private `interview-videos` bucket (25 MB per file). It can be run again safely.
+2. Check that the Supabase project's global upload limit is at least 25 MB.
+3. Deploy the API, the worker and the frontend, then follow sections 6 and 7 of [WhatsApp setup](WHATSAPP_SETUP.md). Nothing is sent until a sheet is linked, a job's automatic invites are switched on, or someone sends an invite.
+4. Optional: `INTERVIEW_CONCURRENCY` on the worker sets how many interviews are scored at once (default 2).
+
 The schema enables row-level security and revokes anonymous and authenticated access on private tables. Verify the résumé bucket is private. Authenticated, ownership-checked API routes generate short-lived signed downloads. Keep database and storage backups according to the [operations checklist](OPERATIONS.md).

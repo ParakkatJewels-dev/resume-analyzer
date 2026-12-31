@@ -7,8 +7,9 @@ analyzed.**
 The code is already built. Nothing runs until the steps below are done, because the
 integration self-disables when unconfigured.
 
-There are **two intake paths** (both feed the same pipeline):
+There are **three intake paths** (all feed the same pipeline):
 - **Auto:** Meta Lead Ads are polled every ~5 min (see the Integrations panel).
+- **Auto:** a linked **Google Sheet** is read every ~2 min (section 6).
 - **Manual:** **Upload → "Import leads from a sheet"** — upload a `.csv` of leads.
 
 And the **résumé can come back two ways** (both work at once):
@@ -106,6 +107,36 @@ The panel's **"Inbound ready"** badge lights up once the verify token + app secr
 4. **Reply to it with a PDF résumé.**
 5. Within a few seconds you get "Got it… under review", and the candidate in the app now
    has the résumé attached with analysis **queued** (worker scores it).
+
+---
+
+## 6. Live Google Sheet
+
+1. In [Google Cloud](https://console.cloud.google.com), create a project and enable the **Google Sheets API**.
+2. Create a **service account** (no roles needed), then **Keys → Add key → JSON**.
+3. Paste the whole JSON file into **Settings → Integrations → Google Sheet leads**.
+4. Share your sheet as **Viewer** with the service account email shown there.
+5. Choose the job, paste the sheet link (open the right tab first) and click **Link sheet**.
+
+The first row needs headings, with at least a **Phone** or **Email** column. Rows already in
+the sheet are imported without messaging anyone. New rows get the WhatsApp résumé request.
+To message the older ones, use **Leads → Send requests**. Use one intake per ad: if a sheet
+receives the same leads as Meta Lead Ads polling, link only one of them.
+
+## 7. Video interview invites
+
+1. Create a second template (Utility) with exactly three body variables, in this order:
+
+   > Hi {{1}}, thank you for applying for **{{2}}** at Parakkat Jewels. Please complete your
+   > short video interview here: {{3}} You need a phone or laptop with a camera.
+
+2. Once approved, enter its name in **Settings → Integrations → AI video interviews**. Without
+   it, invites go by email only.
+3. Scoring needs speech-to-text. If your main AI key is not OpenAI or Gemini, add one there.
+4. In each job, open **Edit → AI video interview** to turn on automatic invites and set the
+   minimum score and questions. Or use **Video Interviews → Invite top N**.
+
+Take one interview yourself on an Android phone and an iPhone before inviting candidates.
 
 ---
 

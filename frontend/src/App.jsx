@@ -10,6 +10,7 @@ import ResetPassword from './pages/ResetPassword';
 import Careers from './pages/Careers';
 import CareerApply from './pages/CareerApply';
 import LeadResumeUpload from './pages/LeadResumeUpload';
+import VideoInterview from './pages/VideoInterview';
 import { ApplicantAuthProvider, useApplicantAuth } from './context/ApplicantAuthContext';
 import PortalRegister from './pages/portal/PortalRegister';
 import PortalReset from './pages/portal/PortalReset';
@@ -34,6 +35,8 @@ import Applicants from './pages/Applicants';
 import ApplicantDetail from './pages/ApplicantDetail';
 import AuditLog from './pages/AuditLog';
 import Notifications from './pages/Notifications';
+import Interviews from './pages/Interviews';
+import InterviewDetail from './pages/InterviewDetail';
 import { Loader2 } from 'lucide-react';
 
 // Route lock component to guard private dashboard panels
@@ -89,6 +92,8 @@ function App() {
             <Route path="/careers/:id" element={<CareerApply />} />
             {/* Meta-lead résumé upload (personal WhatsApp link) */}
             <Route path="/u/:token" element={<LeadResumeUpload />} />
+            {/* AI video interview (personal WhatsApp/email link) */}
+            <Route path="/interview/:token" element={<VideoInterview />} />
 
             {/* Candidate-facing careers portal */}
             <Route path="/portal/login" element={<Navigate to="/login" replace />} />
@@ -119,6 +124,8 @@ function App() {
               <Route path="trash" element={<Trash />} />
               <Route path="shortlist" element={<Shortlist />} />
               <Route path="candidates/:id" element={<CandidateDetails />} />
+              <Route path="interviews" element={<Interviews />} />
+              <Route path="interviews/:id" element={<InterviewDetail />} />
               <Route path="pipeline" element={<Pipeline />} />
               <Route path="compare" element={<Compare />} />
               <Route path="settings" element={<Settings />} />

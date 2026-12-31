@@ -1,5 +1,7 @@
 const { getClient } = require('../config/supabase');
 
+const { normalizeConfig } = require('../utils/interviewRules');
+
 const TABLE = 'jobs';
 
 const toApi = (row) =>
@@ -20,6 +22,11 @@ const toApi = (row) =>
     quiz: row.quiz && typeof row.quiz === 'object' ? row.quiz : {},
     metaFormId: row.meta_form_id || null,
     metaLeadCursor: row.meta_lead_cursor || null,
+    interviewConfig: normalizeConfig(row.interview_config),
+    googleSheetId: row.google_sheet_id || null,
+    googleSheetGid: row.google_sheet_gid || null,
+    googleSheetSyncedAt: row.google_sheet_synced_at || null,
+    googleSheetStatus: row.google_sheet_status || '',
     createdBy: row.created_by,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -87,6 +94,7 @@ const toRow = (data = {}) => {
       : [];
   }
   if (data.quiz !== undefined) row.quiz = normalizeQuiz(data.quiz);
+  if (data.interviewConfig !== undefined) row.interview_config = normalizeConfig(data.interviewConfig);
   return row;
 };
 
@@ -231,6 +239,59 @@ const JobRepo = {
       .eq('id', id);
     if (error) throw error;
     return true;
+  },
+
+  // --- Live Google Sheet of leads ------------------------------------------
+  async listWithGoogleSheet() {
+    const { data, error } = await getClient()
+      .from(TABLE).select('*')
+      .not('google_sheet_id', 'is', null)
+      .eq('status', 'Active');
+    if (error) throw error;
+    return (data || []).map(toApi);
+  },
+
+  // Link (or with sheetId=null, unlink) a sheet. A new link starts afresh, so
+  // the first sync imports the existing rows quietly.
+  async setGoogleSheet(id, { sheetId, gid }) {
+    const { data, error } = await getClient()
+      .from(TABLE)
+      .update({
+        google_sheet_id: sheetId || null, google_sheet_gid: gid || null,
+        google_sheet_synced_at: null, google_sheet_status: null, updated_at: new Date().toISOString(),
+      })
+      .eq('id', id).select('*').maybeSingle();
+    if (error) throw error;
+    return toApi(data);
+  },
+
+  async setGoogleSheetResult(id, { status, syncedAt }) {
+    const { error } = await getClient().from(TABLE)
+      .update({ google_sheet_status: status, ...(syncedAt ? { google_sheet_synced_at: syncedAt } : {}) })
+      .eq('id', id);
+    if (error) throw error;
+  },
+
+  // Which of these sheet rows were already handled for the job?
+  async seenSheetRows(jobId, keys) {
+    const seen = new Set();
+    for (let i = 0; i < keys.length; i += 200) {
+      const { data, error } = await getClient().from('sheet_lead_ledger').select('row_key')
+        .eq('job_id', jobId).in('row_key', keys.slice(i, i + 200));
+      if (error) throw error;
+      data.forEach((r) => seen.add(r.row_key));
+    }
+    return seen;
+  },
+
+  async markSheetRows(jobId, keys) {
+    for (let i = 0; i < keys.length; i += 500) {
+      const { error } = await getClient().from('sheet_lead_ledger').upsert(
+        keys.slice(i, i + 500).map((row_key) => ({ job_id: jobId, row_key })),
+        { onConflict: 'job_id,row_key', ignoreDuplicates: true }
+      );
+      if (error) throw error;
+    }
   },
 
   // Non-archived jobs still lacking an embedding (for the backfill sweep).

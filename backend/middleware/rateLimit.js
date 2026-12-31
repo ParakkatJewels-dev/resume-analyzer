@@ -72,4 +72,23 @@ const publicReadLimiter = rateLimit({
   handler: tooMany('Too many requests. Please slow down and try again shortly.'),
 });
 
-module.exports = { authLimiter, accountLimiter, applyLimiter, applyBurstLimiter, publicReadLimiter };
+// Video interviews: limited per link, because a whole training centre may be
+// interviewing behind one public IP. The generous IP cap stops token guessing.
+const interviewLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 60,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  keyGenerator: (req) => `interview:${String(req.params.token).slice(0, 80)}`,
+  handler: tooMany('Too many requests. Please wait a moment and try again.'),
+});
+const interviewIpLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 1200,
+  standardHeaders: false,
+  legacyHeaders: false,
+  keyGenerator: ipPart,
+  handler: tooMany('Too many requests. Please wait a moment and try again.'),
+});
+
+module.exports = { interviewLimiter, interviewIpLimiter, authLimiter, accountLimiter, applyLimiter, applyBurstLimiter, publicReadLimiter };

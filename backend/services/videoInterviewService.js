@@ -1,0 +1,181 @@
+// AI video interview workflow.
+//
+//   queued -> invited -> in_progress -> submitted -> completed
+//                 \___________\______-> expired       (failed: scoring gave up)
+//
+// Web requests only change rows. The slow steps (sending invites, transcribing,
+// scoring) run in the worker, which leases rows from the same table.
+const CandidateRepo = require('../models/candidateRepo');
+const JobRepo = require('../models/jobRepo');
+const SettingsRepo = require('../models/settingsRepo');
+const AuditRepo = require('../models/auditRepo');
+const Repo = require('../models/videoInterviewRepo');
+const Storage = require('./interviewStorage');
+const InterviewAi = require('./interviewAi');
+const WhatsApp = require('./whatsappService');
+const EmailService = require('./emailService');
+const { _appBaseUrl: appBaseUrl } = require('./leadIngestion');
+const { normalizeConfig, createToken, summarizeIntegrity } = require('../utils/interviewRules');
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const MAX_ATTEMPTS = 4;
+const CLOSED_STATUSES = ['Rejected', 'Hired'];
+
+const linkFor = (id) => `${appBaseUrl()}/interview/${createToken(id)}`;
+const jobIdOf = (candidate) => candidate.jobId?._id || candidate.jobId;
+
+// Hand a leased row back to the queue after a failure, with growing delays.
+const retryLater = (row, message) => Repo.update(row.id, {
+  locked_at: null,
+  last_error: String(message).slice(0, 500),
+  next_attempt_at: new Date(Date.now() + 2 ** row.attempts * 60000).toISOString(),
+}, { status: row.status });
+
+const requeue = (id, status, extra = {}, where = {}) => Repo.update(id, {
+  status, attempts: 0, locked_at: null, last_error: null, next_attempt_at: new Date().toISOString(), ...extra,
+}, where);
+
+// --- Inviting ----------------------------------------------------------------
+
+async function invite(candidate, actor) {
+  const row = await Repo.create({ candidateId: candidate._id, jobId: jobIdOf(candidate), createdBy: actor?.id });
+  if (row) {
+    AuditRepo.log(actor || null, 'interview.invite', {
+      entityType: 'candidate', entityId: candidate._id,
+      summary: `${actor ? 'Invited' : 'Automatically invited'} ${candidate.name} to a video interview`,
+    });
+  }
+  return row;
+}
+
+// Called once a résumé has been scored. Invites only when the job has this
+// switched on and the score reaches the job's threshold.
+async function autoInvite(candidateId, job) {
+  const config = normalizeConfig(job.interviewConfig);
+  if (!config.enabled || job.status !== 'Active') return null;
+  const candidate = await CandidateRepo.findByIdApi(candidateId);
+  if (!candidate || candidate.analysisStatus !== 'completed' || candidate.withdrawnAt) return null;
+  if (CLOSED_STATUSES.includes(candidate.status)) return null;
+  if ((candidate.aiAnalysis?.overallScore || 0) < config.minScore) return null;
+  return invite(candidate, null);
+}
+
+// Invite the best-ranked applicants of a job who have not been invited yet.
+async function inviteTop(job, count, actor) {
+  let invited = 0;
+  const pageSize = 100;
+  for (let page = 1; invited < count; page++) {
+    const { rows: data } = await CandidateRepo.listApiPaged({ jobId: job._id, minScore: 1, page, pageSize });
+    const already = await Repo.candidateIdsWithInterview(job._id, data.map((c) => c._id));
+    for (const c of data) {
+      if (invited >= count) break;
+      if (already.has(c._id) || c.withdrawnAt || CLOSED_STATUSES.includes(c.status)) continue;
+      if (await invite(c, actor)) invited += 1;
+    }
+    if (data.length < pageSize) break;
+  }
+  return invited;
+}
+
+async function sendInvite(row) {
+  const [settings, job, candidate] = await Promise.all([
+    SettingsRepo.get(), JobRepo.findById(row.job_id), CandidateRepo.findByIdApi(row.candidate_id),
+  ]);
+  if (!job || !candidate) return retryLater(row, 'The job or candidate is unavailable.');
+
+  // Freeze questions and timing on the first attempt, so a retry or a later
+  // edit to the job never changes an interview that has already been offered.
+  let { questions, config } = row;
+  if (!questions.length) {
+    config = normalizeConfig(job.interviewConfig);
+    questions = await InterviewAi.buildQuestions(settings, job, candidate, config);
+    await Repo.update(row.id, { questions, config });
+  }
+
+  const link = linkFor(row.id);
+  const [whatsapp, email] = await Promise.all([
+    WhatsApp.sendInterviewInvite(settings, { toPhone: candidate.phone, name: candidate.name, jobTitle: job.title, link }),
+    EmailService.sendVideoInterviewInvite(candidate, { jobTitle: job.title, link, questionCount: questions.length, expiryDays: config.expiryDays }),
+  ]);
+  const channels = [whatsapp.sent && 'whatsapp', email.sent && 'email'].filter(Boolean);
+  const errors = [whatsapp.error && `WhatsApp: ${whatsapp.error}`, email.error && `Email: ${email.error}`].filter(Boolean);
+  if (!channels.length && errors.length && row.attempts < MAX_ATTEMPTS) return retryLater(row, errors.join(' · '));
+
+  // With no working channel the link is still valid; the recruiter is told to
+  // copy and share it by hand.
+  return requeue(row.id, 'invited', {
+    invite_channels: channels,
+    invited_at: new Date().toISOString(),
+    expires_at: new Date(Date.now() + config.expiryDays * DAY_MS).toISOString(),
+    last_error: channels.length ? null : `Not delivered. ${errors.join(' · ') || 'No WhatsApp interview template or email service is set up for this person.'}`,
+  }, { status: 'queued' });
+}
+
+// --- Scoring -----------------------------------------------------------------
+
+async function evaluateInterview(row, { shouldStop = () => false } = {}) {
+  const [settings, job, answers, events] = await Promise.all([
+    SettingsRepo.get(), JobRepo.findById(row.job_id), Repo.listAnswers(row.id), Repo.listEvents(row.id),
+  ]);
+  const integrity = summarizeIntegrity(events, answers);
+  const finish = (patch) => requeue(row.id, 'completed', { integrity, evaluated_at: new Date().toISOString(), ...patch }, { status: 'submitted' });
+
+  if (!InterviewAi.transcriptionTarget(settings)) {
+    return finish({ score: null, evaluation: {}, last_error: 'Not scored: add an OpenAI or Gemini key for transcription in Settings, then choose Score again. The recordings can be watched now.' });
+  }
+
+  const transcripts = row.questions.map(() => '');
+  for (const answer of answers) {
+    if (shouldStop()) return Repo.update(row.id, { locked_at: null, attempts: 0 });
+    let transcript = answer.transcript;
+    if (transcript === null && answer.video_path) {
+      transcript = await InterviewAi.transcribe(settings, await Storage.download(answer.video_path));
+      // Saved one by one, so a retry never pays for the same answer twice.
+      await Repo.updateAnswer(row.id, answer.question_index, { transcript });
+    }
+    transcripts[answer.question_index] = transcript || '';
+  }
+  return finish(await InterviewAi.evaluate(settings, job, row.questions, transcripts));
+}
+
+async function handleEvaluation(row, options) {
+  try {
+    await evaluateInterview(row, options);
+  } catch (err) {
+    console.error('[interview] scoring failed for', row.id, '-', err.message);
+    if (row.attempts < MAX_ATTEMPTS) await retryLater(row, err.message);
+    else await Repo.update(row.id, { status: 'failed', locked_at: null, last_error: String(err.message).slice(0, 500) }, { status: 'submitted' });
+  }
+}
+
+async function handleInvite(row) {
+  try {
+    await sendInvite(row);
+  } catch (err) {
+    console.error('[interview] invite failed for', row.id, '-', err.message);
+    await retryLater(row, err.message);
+  }
+}
+
+// --- Housekeeping ------------------------------------------------------------
+
+async function sweep() {
+  for (const { id } of await Repo.listOverdue('invited')) {
+    await Repo.update(id, { status: 'expired' }, { status: 'invited' });
+  }
+  // Someone who answered part of the interview still gets scored on it.
+  for (const { id } of await Repo.listOverdue('in_progress')) {
+    const answered = (await Repo.listAnswers(id)).some((a) => a.video_path && a.completed_at);
+    await requeue(id, answered ? 'submitted' : 'expired', answered ? { submitted_at: new Date().toISOString() } : {}, { status: 'in_progress' });
+  }
+  const files = await Repo.listStorageDeletions();
+  if (files.length) {
+    await Storage.remove(files.map((f) => f.path));
+    await Repo.clearStorageDeletions(files.map((f) => f.id));
+  }
+}
+
+module.exports = {
+  linkFor, invite, autoInvite, inviteTop, requeue, sweep,
+  handleInvite, handleEvaluation, sendInvite, evaluateInterview,
+};

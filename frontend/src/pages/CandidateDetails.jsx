@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import api from '../services/api';
 import safeUrl from '../utils/safeUrl';
+import VideoInterviewCard from '../components/VideoInterviewCard';
 import { useAuth } from '../context/AuthContext';
 import { useLiveRefresh } from '../hooks/useLiveRefresh';
 import {
@@ -1042,6 +1043,8 @@ const CandidateDetails = () => {
             </div>
 
           </div>
+
+          <VideoInterviewCard candidate={candidate} canManage={canManage} onMessage={flash} />
 
           {/* Interview Schedule Section */}
           <div className="p-4 bg-white dark:bg-darkCard border border-slate-200/60 dark:border-darkBorder rounded-xl shadow-premium dark:shadow-premium-dark space-y-3">

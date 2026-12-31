@@ -49,11 +49,24 @@ const buildTemplateBody = ({ templateName, to, name, jobTitle, uploadUrl }) => (
  */
 async function sendResumeRequest(settings, { toPhone, name, jobTitle, uploadUrl }) {
   if (!isConfigured(settings)) return { sent: false, skipped: 'not_configured' };
+  return sendTemplate(settings, settings.whatsappTemplateName, { toPhone, name, jobTitle, uploadUrl });
+}
+
+// Video-interview invite. Needs its own approved template with the same three
+// variables: {{1}} name, {{2}} job title, {{3}} interview link. Never throws.
+async function sendInterviewInvite(settings, { toPhone, name, jobTitle, link }) {
+  if (!settings?.whatsappAccessToken || !settings.whatsappPhoneNumberId || !settings.whatsappInterviewTemplateName) {
+    return { sent: false, skipped: 'not_configured' };
+  }
+  return sendTemplate(settings, settings.whatsappInterviewTemplateName, { toPhone, name, jobTitle, uploadUrl: link });
+}
+
+async function sendTemplate(settings, templateName, { toPhone, name, jobTitle, uploadUrl }) {
   const to = normalizePhone(toPhone);
   if (!to) return { sent: false, skipped: 'no_phone' };
 
   const version = settings.metaGraphVersion || 'v21.0';
-  const body = buildTemplateBody({ templateName: settings.whatsappTemplateName, to, name, jobTitle, uploadUrl });
+  const body = buildTemplateBody({ templateName, to, name, jobTitle, uploadUrl });
 
   try {
     const res = await axios.post(
@@ -153,6 +166,6 @@ async function sendText(settings, toPhone, text) {
 }
 
 module.exports = {
-  isConfigured, isInboundConfigured, sendResumeRequest, normalizePhone, buildTemplateBody,
+  isConfigured, isInboundConfigured, sendResumeRequest, sendInterviewInvite, normalizePhone, buildTemplateBody,
   verifyWebhookSignature, parseInboundMessages, downloadMedia, sendText,
 };

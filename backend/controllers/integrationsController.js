@@ -4,6 +4,7 @@ const AuditRepo = require('../models/auditRepo');
 const MetaLeads = require('../services/metaLeadsService');
 const LeadIngestion = require('../services/leadIngestion');
 const SheetImport = require('../services/sheetImport');
+const GoogleSheets = require('../services/googleSheetsService');
 
 // @desc    Verify the saved Meta token + page (leads_retrieval reachability)
 // @route   POST /api/integrations/meta/test
@@ -88,6 +89,38 @@ exports.syncNow = async (req, res) => {
   } catch (err) {
     console.error('Meta sync error:', err);
     return res.status(500).json({ success: false, message: 'Server error running the sync.' });
+  }
+};
+
+// @desc    Link (or with an empty url, unlink) a live Google Sheet to a job
+// @route   POST /api/integrations/google-sheet/link   body: { jobId, url }
+// @access  Private (Admin)
+exports.linkGoogleSheet = async (req, res) => {
+  try {
+    const job = req.body.jobId && await JobRepo.findById(req.body.jobId);
+    if (!job) return res.status(404).json({ success: false, message: 'Job not found.' });
+    const url = String(req.body.url || '').trim();
+    if (!url) {
+      const data = await JobRepo.setGoogleSheet(job._id, {});
+      AuditRepo.log(req.user, 'integration.sheet_unlink', { entityType: 'job', entityId: job._id, summary: `Unlinked the Google Sheet from "${job.title}"` });
+      return res.json({ success: true, data, message: 'Google Sheet unlinked.' });
+    }
+    const link = GoogleSheets.parseSheetUrl(url);
+    // Read it once now, so a sharing mistake shows up here and not in a log.
+    const rows = await GoogleSheets.readSheet(await SettingsRepo.get(), link.sheetId, link.gid);
+    const cols = SheetImport.mapHeaders(rows[0] || []);
+    if (cols.email === undefined && cols.phone === undefined) {
+      return res.status(400).json({ success: false, message: 'The first row of that tab needs a Phone or Email column heading.' });
+    }
+    const data = await JobRepo.setGoogleSheet(job._id, link);
+    AuditRepo.log(req.user, 'integration.sheet_link', { entityType: 'job', entityId: job._id, summary: `Linked a Google Sheet to "${job.title}"` });
+    return res.json({
+      success: true, data,
+      message: `Linked. The ${Math.max(0, rows.length - 1)} existing row(s) will be imported without messaging anyone; new rows get a WhatsApp message automatically.`,
+    });
+  } catch (err) {
+    if (!err.friendly) console.error('Link Google Sheet error:', err);
+    return res.status(err.friendly ? err.status : 500).json({ success: false, message: err.friendly ? err.message : 'Server error linking the sheet.' });
   }
 };
 

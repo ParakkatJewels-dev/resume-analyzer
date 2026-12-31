@@ -4,6 +4,7 @@ import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { usePosterExtraction } from '../context/PosterExtractionContext';
 import LocationSearchInput from '../components/LocationSearchInput';
+import InterviewSettingsFields, { defaultInterview } from '../components/InterviewSettingsFields';
 import { ChevronLeft, Loader2, AlertCircle, Sparkles, UploadCloud, CheckCircle2, X, Plus, Trash2, ClipboardList } from 'lucide-react';
 
 const emptyForm = {
@@ -30,6 +31,7 @@ const JobForm = () => {
   const [settings, setSettings] = useState({ departments: [], locations: [] });
   const [formData, setFormData] = useState(emptyForm);
   const [quiz, setQuiz] = useState({ timeLimitMinutes: '', questions: [] });
+  const [interview, setInterview] = useState(defaultInterview);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -80,6 +82,7 @@ const JobForm = () => {
             });
             const q = job.quiz && job.quiz.questions ? job.quiz : { timeLimitMinutes: '', questions: [] };
             setQuiz({ timeLimitMinutes: q.timeLimitMinutes || '', questions: q.questions || [] });
+            setInterview({ ...defaultInterview, ...job.interviewConfig, questions: (job.interviewConfig?.questions || []).join('\n') });
           } else {
             setError('Job not found.');
           }
@@ -194,6 +197,7 @@ const JobForm = () => {
           timeLimitMinutes: quiz.timeLimitMinutes ? Number(quiz.timeLimitMinutes) : null,
           questions: quiz.questions,
         },
+        interviewConfig: { ...interview, questions: interview.questions.split('\n') },
       };
       const res = isEdit ? await api.put(`/jobs/${id}`, payload) : await api.post('/jobs', payload);
       if (res.data.success) {
@@ -453,6 +457,8 @@ const JobForm = () => {
             </div>
           )}
         </div>
+
+        <InterviewSettingsFields value={interview} onChange={setInterview} />
 
         {/* Actions */}
         <div className="flex items-center justify-end space-x-3 pt-4 border-t border-slate-100 dark:border-darkBorder">

@@ -9,12 +9,17 @@
 
 const crypto = require('crypto');
 const CandidateRepo = require('../models/candidateRepo');
+const JobRepo = require('../models/jobRepo');
 const AuditRepo = require('../models/auditRepo');
+const GoogleSheets = require('./googleSheetsService');
 const WhatsApp = require('./whatsappService');
 const LeadIngestion = require('./leadIngestion');
 const { parseXlsx } = require('../utils/xlsxParser');
 
 const MAX_ROWS = 20000;
+// A live sync messages at most this many people per run, so one huge paste into
+// the sheet can't hold up the worker. The rest stay on the Leads page.
+const MAX_SYNC_MESSAGES = 100;
 
 // RFC-4180-ish CSV parser: handles quoted fields, embedded commas/newlines, and
 // "" escapes, with CRLF or LF line endings. Returns an array of string arrays.
@@ -53,6 +58,16 @@ const FIELD_SYNONYMS = {
   salary: ['salary', 'salaryexpectation', 'expectedsalary', 'ctc', 'expectedctc'],
 };
 
+// Meta writes phone numbers into sheets as "p:+9198…". Bare 10-digit Indian
+// mobiles get the country code WhatsApp needs; anything else is left alone.
+const cleanPhone = (value) => {
+  const phone = String(value || '').trim().replace(/^p:/i, '');
+  const digits = phone.replace(/\D/g, '');
+  return /^[6-9]\d{9}$/.test(digits) && !phone.startsWith('+') ? `+91${digits}` : phone;
+};
+
+const rowKey = (identity) => crypto.createHash('sha256').update(identity).digest('hex');
+
 const squash = (h) => String(h || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
 
 // Map header cells → { field: columnIndex } using the synonym table.
@@ -83,10 +98,7 @@ const phoneKeyOf = (phone) => {
  * counted/reported. Returns a summary.
  */
 async function importCsvLeads(settings, job, buffer, actor = null) {
-  const summary = {
-    totalRows: 0, created: 0, duplicates: 0, skippedNoContact: 0,
-    withResume: 0, whatsappSent: 0, whatsappSkipped: 0, errors: [],
-  };
+  const summary = emptySummary();
 
   let table;
   try {
@@ -97,6 +109,20 @@ async function importCsvLeads(settings, job, buffer, actor = null) {
     summary.errors.push(`Could not read the sheet (${e.message}). Re-save it as .xlsx or .csv and try again.`);
     return summary;
   }
+  return importTable(settings, job, table, { actor, summary });
+}
+
+const emptySummary = () => ({
+  totalRows: 0, created: 0, duplicates: 0, skippedNoContact: 0,
+  withResume: 0, whatsappSent: 0, whatsappSkipped: 0, errors: [],
+});
+
+/**
+ * Import already-parsed rows (header first). With `live`, rows seen by an
+ * earlier sync are skipped even if that lead has since been deleted. `notify`
+ * controls whether new leads are messaged on WhatsApp.
+ */
+async function importTable(settings, job, table, { actor = null, summary = emptySummary(), live = false, notify = true } = {}) {
   table = table.filter((r) => r.some((c) => String(c).trim() !== ''));
   if (!table.length) { summary.errors.push('The file is empty.'); return summary; }
 
@@ -126,12 +152,19 @@ async function importCsvLeads(settings, job, buffer, actor = null) {
 
   // Build the rows to create (dedup within the sheet + against existing).
   const toCreate = [];
+  const identityOf = (row) => {
+    const email = cell(row, 'email').toLowerCase();
+    return isEmail(email) ? email : phoneKeyOf(cell(row, 'phone'));
+  };
+  const keys = live ? [...new Set(dataRows.slice(0, MAX_ROWS).map(identityOf).filter(Boolean).map(rowKey))] : [];
+  const handled = live ? await JobRepo.seenSheetRows(job._id, keys) : new Set();
   for (const row of dataRows.slice(0, MAX_ROWS)) {
     summary.totalRows += 1;
     const email = cell(row, 'email').toLowerCase();
     const emailKey = isEmail(email) ? email : '';
     const phoneKey = phoneKeyOf(cell(row, 'phone'));
     if (!emailKey && !phoneKey) { summary.skippedNoContact += 1; continue; }
+    if (live && handled.has(rowKey(emailKey || phoneKey))) { summary.duplicates += 1; continue; }
 
     const dup = (emailKey && seenEmails.has(emailKey)) || (!emailKey && phoneKey && seenPhones.has(phoneKey));
     if (dup) { summary.duplicates += 1; continue; }
@@ -144,7 +177,7 @@ async function importCsvLeads(settings, job, buffer, actor = null) {
     toCreate.push({
       name: cell(row, 'name') || 'Lead (name pending)',
       email: emailKey, // '' when phone-only (column is not-null but allows empty)
-      phone: cell(row, 'phone'),
+      phone: cleanPhone(cell(row, 'phone')),
       currentLocation: cell(row, 'location') || undefined,
       salaryExpectation: cell(row, 'salary') || undefined,
       resumeUrl: hasResume ? resumeUrl : null,
@@ -170,12 +203,17 @@ async function importCsvLeads(settings, job, buffer, actor = null) {
     }
   }
 
+  // Remember the rows only when every batch was stored, so failures are retried.
+  if (live && !summary.errors.some((e) => e.startsWith('A batch'))) {
+    await JobRepo.markSheetRows(job._id, keys.filter((k) => !handled.has(k)));
+  }
+
   // Ask each new lead (without a résumé) for one over WhatsApp — self-disables
   // when WhatsApp isn't configured, so this is a fast no-op until it's set up.
   const appBaseUrl = LeadIngestion._appBaseUrl();
-  const canSend = WhatsApp.isConfigured(settings);
+  const canSend = notify && WhatsApp.isConfigured(settings);
   for (const c of created) {
-    if (c.resumeUrl || !c.phone || !canSend) { summary.whatsappSkipped += 1; continue; }
+    if (c.resumeUrl || !c.phone || !canSend || (live && summary.whatsappSent >= MAX_SYNC_MESSAGES)) { summary.whatsappSkipped += 1; continue; }
     const wa = await WhatsApp.sendResumeRequest(settings, {
       toPhone: c.phone, name: c.name, jobTitle: job.title,
       uploadUrl: `${appBaseUrl}/u/${c.resumeUploadToken}`,
@@ -184,6 +222,7 @@ async function importCsvLeads(settings, job, buffer, actor = null) {
     else summary.whatsappSkipped += 1;
   }
 
+  if (live && !summary.created) return summary; // a quiet poll is not worth an audit entry
   AuditRepo.log(actor, 'lead.import_sheet', {
     entityType: 'job', entityId: job._id,
     summary: `Sheet import → "${job.title}": ${summary.created} new, ${summary.duplicates} dup, ${summary.whatsappSent} WhatsApp`,
@@ -193,4 +232,29 @@ async function importCsvLeads(settings, job, buffer, actor = null) {
   return summary;
 }
 
-module.exports = { importCsvLeads, parseCsv, mapHeaders, _squash: squash };
+// Pull new rows from a job's linked Google Sheet. The first sync only imports:
+// messaging everyone already in an old sheet must be a deliberate choice, made
+// from the Leads page. Later syncs message each new lead straight away.
+async function syncGoogleSheet(settings, job) {
+  const firstSync = !job.googleSheetSyncedAt;
+  try {
+    const table = await GoogleSheets.readSheet(settings, job.googleSheetId, job.googleSheetGid);
+    const summary = await importTable(settings, job, table, { live: true, notify: !firstSync });
+    if (summary.errors.length) throw new Error(summary.errors[0]);
+    if (summary.created || firstSync) {
+      const unsent = summary.created - summary.whatsappSent - summary.withResume;
+      await JobRepo.setGoogleSheetResult(job._id, {
+        syncedAt: new Date().toISOString(),
+        status: `OK: ${summary.created} new lead(s), ${summary.whatsappSent} WhatsApp message(s) sent.${unsent > 0 ? ` ${unsent} not messaged; send requests from the Leads page.` : ''}`,
+      });
+    } else {
+      await JobRepo.setGoogleSheetResult(job._id, { syncedAt: new Date().toISOString(), status: job.googleSheetStatus?.startsWith('OK') ? job.googleSheetStatus : 'OK: no new leads.' });
+    }
+    return summary;
+  } catch (err) {
+    await JobRepo.setGoogleSheetResult(job._id, { status: `Error: ${err.message}` });
+    throw err;
+  }
+}
+
+module.exports = { importTable, syncGoogleSheet, cleanPhone, importCsvLeads, parseCsv, mapHeaders, _squash: squash };

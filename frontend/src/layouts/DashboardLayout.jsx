@@ -36,7 +36,8 @@ import {
   Sparkles,
   ScrollText,
   BarChart3,
-  Megaphone
+  Megaphone,
+  Video
 } from 'lucide-react';
 
 const DashboardLayout = () => {
@@ -100,6 +101,7 @@ const DashboardLayout = () => {
     { name: 'Upload & Analyze', path: '/upload', icon: UploadCloud, roles: ['Admin', 'Recruiter'] },
     { name: 'Leads', path: '/leads', icon: Megaphone, roles: ['Admin', 'Recruiter'] },
     { name: 'Candidates', path: '/candidates', icon: Users, roles: ['Admin', 'Recruiter', 'Hiring Manager'] },
+    { name: 'Video Interviews', path: '/interviews', icon: Video, roles: ['Admin', 'Recruiter', 'Hiring Manager'] },
     { name: 'Recommendations', path: '/shortlist', icon: Sparkles, roles: ['Admin', 'Recruiter', 'Hiring Manager'] },
     { name: 'Hiring Pipeline', path: '/pipeline', icon: Columns, roles: ['Admin', 'Recruiter', 'Hiring Manager'] },
     { name: 'Compare Talents', path: '/compare', icon: ArrowLeftRight, roles: ['Admin', 'Recruiter', 'Hiring Manager'] },

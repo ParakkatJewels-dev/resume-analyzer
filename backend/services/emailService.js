@@ -101,6 +101,22 @@ const EmailService = {
     return this.send({ to: applicant.email, subject: 'Reset your Parakkat Careers password', html });
   },
 
+  // Link to the recorded AI video interview.
+  async sendVideoInterviewInvite(candidate, { jobTitle, link, questionCount, expiryDays }) {
+    if (!candidate?.email) return { sent: false, skipped: 'no candidate email' };
+    const html = wrap(
+      'Your video interview',
+      `<p>Hi ${esc(candidate.name || 'there')},</p>
+       <p>Thank you for applying for <strong>${esc(jobTitle)}</strong>. The next step is a short recorded video interview with ${questionCount} question(s).</p>
+       <p style="margin:20px 0">
+         <a href="${link}" style="background:#c5a880;color:#1c1c1c;padding:10px 18px;border-radius:6px;text-decoration:none;font-weight:600;display:inline-block">Start interview</a>
+       </p>
+       <p>Use a phone or computer with a camera, in a quiet, well-lit place. Each question can be answered once. Please finish within ${expiryDays} day(s).</p>
+       <p style="font-size:12px;color:#64748b">This link is personal to you. If the button doesn't work, paste it into your browser:<br>${esc(link)}</p>`
+    );
+    return this.send({ to: candidate.email, subject: `Video interview: ${jobTitle}`, html });
+  },
+
   // Interview invite to a candidate.
   async sendInterviewInvite(candidate, interview, jobTitle) {
     if (!candidate?.email) return { sent: false, skipped: 'no candidate email' };

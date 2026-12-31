@@ -370,6 +370,165 @@ language sql stable as $$
   limit greatest(coalesce(p_limit, 250), 1)
 $$;
 
+-- ============================================================================
+--  AI VIDEO INTERVIEWS + GOOGLE SHEET SYNC
+-- ============================================================================
+-- Job: interview automation settings, and an optional live Google Sheet of leads.
+alter table jobs add column if not exists interview_config jsonb not null default '{}';
+alter table jobs add column if not exists google_sheet_id text;
+alter table jobs add column if not exists google_sheet_gid text;
+alter table jobs add column if not exists google_sheet_synced_at timestamptz; -- null = first sync pending
+alter table jobs add column if not exists google_sheet_status text;           -- last outcome, shown to admins
+
+alter table settings add column if not exists google_service_account text not null default '';        -- encrypted JSON key
+alter table settings add column if not exists whatsapp_interview_template_name text not null default '';
+alter table settings add column if not exists transcription_api_key text not null default '';         -- encrypted
+
+-- Every sheet row already handled, as a hash of the person's email/phone. Keeps
+-- a deleted or erased lead from being re-imported by the next poll without
+-- keeping their contact details.
+create table if not exists sheet_lead_ledger (
+  job_id     uuid not null references jobs(id) on delete cascade,
+  row_key    text not null,
+  created_at timestamptz not null default now(),
+  primary key (job_id, row_key)
+);
+
+-- One row per invitation. This table is also the work queue: 'queued' rows wait
+-- for an invite to be sent, 'submitted' rows wait to be transcribed and scored.
+create table if not exists video_interviews (
+  id               uuid primary key default gen_random_uuid(),
+  candidate_id     uuid not null references candidates(id) on delete cascade,
+  job_id           uuid not null references jobs(id) on delete cascade,
+  status           text not null default 'queued'
+                   check (status in ('queued','invited','in_progress','submitted','completed','failed','expired')),
+  questions        jsonb not null default '[]',
+  config           jsonb not null default '{}',  -- timing rules frozen at invite time
+  current_question integer not null default 0,
+  device_id        text,
+  invite_channels  text[] not null default '{}',
+  invited_at       timestamptz,
+  expires_at       timestamptz,
+  consent_at       timestamptz,
+  started_at       timestamptz,
+  submitted_at     timestamptz,
+  evaluated_at     timestamptz,
+  score            integer,
+  evaluation       jsonb not null default '{}',
+  integrity        jsonb not null default '{}',
+  attempts         integer not null default 0,
+  next_attempt_at  timestamptz not null default now(),
+  locked_at        timestamptz,
+  last_error       text,
+  created_by       uuid references users(id) on delete set null, -- null = invited automatically
+  created_at       timestamptz not null default now(),
+  updated_at       timestamptz not null default now()
+);
+-- One interview per application: makes automatic invites idempotent.
+create unique index if not exists video_interviews_candidate_idx on video_interviews(candidate_id, job_id);
+create index if not exists video_interviews_queue_idx on video_interviews(status, next_attempt_at)
+  where status in ('queued','submitted');
+create index if not exists video_interviews_rank_idx on video_interviews(job_id, score desc nulls last);
+create index if not exists video_interviews_expiry_idx on video_interviews(expires_at)
+  where status in ('invited','in_progress');
+
+create table if not exists video_interview_answers (
+  interview_id   uuid not null references video_interviews(id) on delete cascade,
+  question_index integer not null,
+  started_at     timestamptz not null default now(), -- when the question was revealed
+  recorded_at    timestamptz,                        -- when recording ended
+  completed_at   timestamptz,
+  video_path     text,
+  duration_ms    integer,
+  late           boolean not null default false,
+  transcript     text,
+  primary key (interview_id, question_index)
+);
+
+create table if not exists video_interview_events (
+  id             bigint generated always as identity primary key,
+  interview_id   uuid not null references video_interviews(id) on delete cascade,
+  question_index integer,
+  type           text not null,
+  duration_ms    integer not null default 0,
+  occurred_at    timestamptz not null default now()
+);
+create index if not exists video_interview_events_interview_idx on video_interview_events(interview_id);
+
+-- Recordings must go when the person's data goes. Candidates are removed from
+-- many places (trash, retention, erasure, job cascade), so the database records
+-- each orphaned file here and the worker deletes it from storage.
+create table if not exists storage_deletions (
+  id         bigint generated always as identity primary key,
+  path       text not null,
+  created_at timestamptz not null default now()
+);
+create or replace function queue_interview_video_deletion() returns trigger
+language plpgsql as $$
+begin
+  if old.video_path is not null
+     and (tg_op = 'DELETE' or new.video_path is distinct from old.video_path) then
+    insert into storage_deletions(path) values (old.video_path);
+  end if;
+  return null;
+end $$;
+drop trigger if exists video_answer_file_cleanup on video_interview_answers;
+create trigger video_answer_file_cleanup
+  after delete or update of video_path on video_interview_answers
+  for each row execute function queue_interview_video_deletion();
+
+-- Atomically lease one job. SKIP LOCKED lets any number of workers run without
+-- two of them taking the same interview; an expired lease is picked up again.
+create or replace function claim_video_interview(p_status text, p_lease_minutes integer default 20)
+returns setof video_interviews
+language sql volatile as $$
+  update video_interviews set
+    locked_at = now(), attempts = attempts + 1, updated_at = now()
+  where id = (
+    select v.id from video_interviews v
+    join candidates c on c.id = v.candidate_id and c.deleted_at is null
+    where v.status = p_status
+      and v.next_attempt_at <= now()
+      and (v.locked_at is null or v.locked_at < now() - make_interval(mins => p_lease_minutes))
+    order by v.next_attempt_at
+    limit 1
+    for update of v skip locked
+  )
+  returning *;
+$$;
+
+-- Recruiter ranking list (hides trashed candidates).
+create or replace view video_interview_list with (security_invoker = true) as
+  select v.id, v.candidate_id, v.job_id, v.status, v.score, v.integrity, v.evaluation,
+         v.invite_channels, v.invited_at, v.expires_at, v.started_at, v.submitted_at,
+         v.evaluated_at, v.last_error, v.created_at,
+         c.name as candidate_name, c.email as candidate_email, c.phone as candidate_phone,
+         coalesce(nullif(c.ai_analysis->>'overallScore','')::numeric, 0) as resume_score,
+         j.title as job_title
+  from video_interviews v
+  join candidates c on c.id = v.candidate_id and c.deleted_at is null
+  join jobs j on j.id = v.job_id;
+
+-- Private bucket for recordings. The size and type limits are enforced by
+-- Storage itself, since browsers upload to it directly.
+do $$ begin
+  if to_regclass('storage.buckets') is not null then
+    insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+    values ('interview-videos', 'interview-videos', false, 26214400, array['video/webm','video/mp4'])
+    on conflict (id) do update set
+      public = false,
+      file_size_limit = excluded.file_size_limit,
+      allowed_mime_types = excluded.allowed_mime_types;
+  end if;
+end $$;
+
+alter table sheet_lead_ledger       enable row level security;
+alter table video_interviews        enable row level security;
+alter table video_interview_answers enable row level security;
+alter table video_interview_events  enable row level security;
+alter table storage_deletions       enable row level security;
+
+
 -- ===========================================================================
 --  ROW LEVEL SECURITY — lock the tables against the public API roles
 -- ===========================================================================
