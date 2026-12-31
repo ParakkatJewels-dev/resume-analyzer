@@ -37,15 +37,16 @@ flowchart TD
 
 `queued → invited → in_progress → submitted → completed`, or `expired` / `failed`.
 
-- **Link.** `/interview/<id>.<signature>`, signed with `JWT_SECRET`. No link is stored in the database. Changing `JWT_SECRET` stops existing links; use **Send again**.
-- **Questions** are the job's own plus AI questions based on the job and résumé. They are fixed when the invite is sent. The server reveals each one only when it starts and keeps the clock, so refreshing gains no time.
+- **Link.** `/interview/<id>.<signature>`, signed with `JWT_SECRET`. No link is stored in the database. Changing `JWT_SECRET` stops existing links; use **Send new link**.
+- **One start per link.** Only the page that started an interview can carry on. After a refresh, a crash or on another device, the candidate asks for a new link with a reason. A recruiter approves or declines under **Video Interviews**. Approval sends a new link and disables the old one. Finished answers are kept, and only the interrupted question is asked again. After a decline they cannot ask again, and finished answers are scored at the deadline.
+- **Questions** are the job's own plus AI questions based on the job and résumé. They are fixed when the invite is sent. The server reveals each one only when it starts and keeps the clock.
 - **Video** goes from the browser straight to a private bucket through a one-off URL. It never passes through the API.
 - **Scoring.** Speech becomes text, then AI marks each answer out of 100. The total is the average across all questions, worked out in code. Unanswered questions count as zero.
 - **Deletion.** Deleting a candidate or interview queues its recordings for deletion through a database trigger. The worker removes the files within about 10 minutes.
 
 ### Integrity checks
 
-The browser compares head and eye direction with a position calibrated at the start, using MediaPipe on the candidate's device. Only events such as "looked away, 3 s" are sent. It also notes a second face, no face, leaving the page, a changed device and late answers.
+The browser compares head and eye direction with a position calibrated at the start, using MediaPipe on the candidate's device. Only events such as "looked away, 3 s" are sent. It also notes a second face, no face, leaving the page, continuing with a new link and late answers.
 
 These are **flags for a person to review**. They never change the score or reject anyone, because webcam gaze is approximate and light, disability or thinking can trigger it. The browser reports them, so a technically skilled candidate could suppress them. A second phone out of view cannot be detected.
 

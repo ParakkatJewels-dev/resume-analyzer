@@ -9,12 +9,13 @@ import { Proctor } from '../utils/proctor';
 
 // Candidate-facing video interview. The signed link (sent by WhatsApp or email)
 // is the credential. Questions are revealed one at a time by the server, which
-// also keeps the clock, so a refresh neither pauses nor restarts a question.
+// also keeps the clock. A link can be started once: after a refresh or on another
+// device the candidate has to ask for a new link, which a recruiter approves.
 // Recordings go from the browser straight to storage.
 
 // VP8 first: cheap to encode on low-end phones. Safari only offers MP4.
 const FORMATS = ['video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4'];
-const MIN_ANSWER_MS = 3000; // less than this left after a refresh = time is up
+const MIN_ANSWER_MS = 3000; // less than this left = time is up
 
 const canRecord = () => Boolean(navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
 const messageOf = (err, fallback) => err.response?.data?.message || fallback;
@@ -22,16 +23,6 @@ const clock = (ms) => {
   const s = Math.max(0, Math.ceil(ms / 1000));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 };
-
-function deviceId() {
-  try {
-    const saved = localStorage.getItem('interview_device');
-    if (saved) return saved;
-    const id = crypto.randomUUID();
-    localStorage.setItem('interview_device', id);
-    return id;
-  } catch { return 'unknown'; }
-}
 
 // Plain XHR because fetch cannot report upload progress.
 const putVideo = (url, blob, type, onProgress) => new Promise((resolve, reject) => {
@@ -48,8 +39,11 @@ const VideoInterview = () => {
   usePageTitle('Video interview — Parakkat Jewels');
   const { token } = useParams();
   const base = `/public/interview/${token}`;
+  // Identifies this one page load. Never stored, so a refresh is a new session.
+  const [sessionId] = useState(() => crypto.randomUUID());
+  const send = useCallback((path, body = {}) => api.post(`${base}${path}`, { ...body, sessionId }), [base, sessionId]);
 
-  // loading | invalid | offline | expired | done | welcome | check | ready | prep | recording | saving | saveError
+  // loading | invalid | offline | used | expired | done | welcome | check | ready | prep | recording | saving | saveError
   const [phase, setPhase] = useState('loading');
   const [info, setInfo] = useState(null);
   const [index, setIndex] = useState(0);
@@ -77,7 +71,7 @@ const VideoInterview = () => {
       const d = data.data;
       setInfo(d);
       setIndex(d.currentQuestion);
-      setPhase({ done: 'done', expired: 'expired', in_progress: 'check' }[d.state] || 'welcome');
+      setPhase({ done: 'done', expired: 'expired', used: 'used' }[d.state] || 'welcome');
     } catch (err) {
       setPhase(err.response?.status === 404 ? 'invalid' : 'offline');
     }
@@ -128,7 +122,7 @@ const VideoInterview = () => {
         else setPhase((p) => (p === 'ready' ? 'check' : p));
       });
       proctorRef.current ??= new Proctor({
-        send: (events) => api.post(`${base}/events`, { events }),
+        send: (events) => send('/events', { events }),
         onStatus: setTracking,
       });
       attachVideo(videoRef.current);
@@ -142,7 +136,7 @@ const VideoInterview = () => {
         NotReadableError: 'Your camera is being used by another app. Close it and try again.',
       }[err.name] || 'Could not start the camera. Please try again.');
     }
-  }, [base, attachVideo]);
+  }, [send, attachVideo]);
 
   // Microphone test, plus a way forward if a check never passes on this device.
   useEffect(() => {
@@ -164,13 +158,12 @@ const VideoInterview = () => {
     setBusy(true);
     setError('');
     try {
-      const { data } = await api.post(`${base}/start`, { consent: true, deviceId: deviceId() });
+      const { data } = await send('/start', { consent: true });
       proctorRef.current?.calibrate();
-      setInfo((prev) => ({ ...prev, state: 'in_progress' }));
       setIndex(data.data.currentQuestion);
       setPhase('ready');
     } catch (err) {
-      if (err.response?.status === 410) load();
+      if ([409, 410].includes(err.response?.status)) load();
       else setError(messageOf(err, 'Could not start. Check your connection and try again.'));
     } finally { setBusy(false); }
   };
@@ -190,7 +183,7 @@ const VideoInterview = () => {
     setPhase(streamRef.current ? 'ready' : 'check');
   };
 
-  const complete = async (i, body) => (await api.post(`${base}/questions/${i}/complete`, body)).data.data;
+  const complete = async (i, body) => (await send(`/questions/${i}/complete`, body)).data.data;
 
   const save = async () => {
     setPhase('saving');
@@ -200,12 +193,12 @@ const VideoInterview = () => {
     try {
       await proctorRef.current?.stop(); // events must arrive before the interview closes
       if (answer) {
-        const { data } = await api.post(`${base}/questions/${index}/upload`, { mimeType: answer.type, durationMs: answer.durationMs });
+        const { data } = await send(`/questions/${index}/upload`, { mimeType: answer.type, durationMs: answer.durationMs });
         await putVideo(data.data.uploadUrl, answer.blob, answer.type, setProgress);
         goNext(await complete(index, {}));
       } else {
-        // The time ran out while the page was closed. The video may still have
-        // been uploaded before that; if not, move on without one.
+        // No recording, because the time ran out or the camera went away. An
+        // earlier upload may still have arrived; if not, move on without one.
         goNext(await complete(index, {}).catch((err) => {
           if (err.response?.status === 409) return complete(index, { skipped: true });
           throw err;
@@ -251,7 +244,7 @@ const VideoInterview = () => {
     setBusy(true);
     setError('');
     try {
-      const { data } = await api.post(`${base}/questions/${index}/start`);
+      const { data } = await send(`/questions/${index}/start`);
       const began = performance.now() - data.data.elapsedMs;
       const prepEnds = began + info.prepSeconds * 1000;
       timing.current = { prepEnds, ends: prepEnds + info.answerSeconds * 1000 };
@@ -299,7 +292,10 @@ const VideoInterview = () => {
     );
   }
   if (phase === 'expired') {
-    return <Shell><Notice icon={Clock} title="This link has expired">The time to complete this interview has passed. Please contact our hiring team if you would still like to be considered.</Notice></Shell>;
+    return <Shell><LinkRequest title="This link has expired" intro="The time to complete this interview has passed." status={info.linkRequest} onRequest={(reason) => send('/request-link', { reason })} /></Shell>;
+  }
+  if (phase === 'used') {
+    return <Shell><LinkRequest title="This link has already been used" intro="An interview link can be started only once." status={info.linkRequest} onRequest={(reason) => send('/request-link', { reason })} /></Shell>;
   }
   if (phase === 'done') {
     return (
@@ -326,6 +322,7 @@ const VideoInterview = () => {
             <Rule icon={Clock}>
               {info.prepSeconds ? `You get ${info.prepSeconds} seconds to read each question. ` : ''}Recording then starts by itself, for up to {info.answerSeconds} seconds. Each question can be answered once.
             </Rule>
+            <Rule icon={AlertCircle}><strong>This link can be started only once.</strong> After you start, do not close or refresh this page.</Rule>
             <Rule icon={Eye}>Stay on this page, look at the screen, and be alone in a quiet, bright place.</Rule>
           </ul>
           <div className="mt-6 p-4 border luxury-border-thin text-[13px] leading-relaxed">
@@ -357,7 +354,7 @@ const VideoInterview = () => {
       <Shell>
         <Card>
           <h2 className="text-xl font-semibold">Check your camera and microphone</h2>
-          {info.state === 'in_progress' && <p className="text-sm mt-2">Welcome back. You will continue from question {index + 1} of {info.questionCount}.</p>}
+          {index > 0 && <p className="text-sm mt-2">You will continue from question {index + 1} of {info.questionCount}.</p>}
           {camera === 'on' ? (
             <>
               <Preview attach={attachVideo} className="mt-5 aspect-[4/3]" />
@@ -373,8 +370,9 @@ const VideoInterview = () => {
                 <CheckRow ok={heard}>{heard ? 'Microphone is working' : 'Say “hello” to test your microphone'}</CheckRow>
               </ul>
               <Button onClick={begin} disabled={busy || !((heard && faceOk) || waited)} className="mt-6">
-                {busy && <Loader2 size={16} className="animate-spin" />} {info.state === 'in_progress' ? 'Continue interview' : 'Start interview'}
+                {busy && <Loader2 size={16} className="animate-spin" />} {index > 0 ? 'Continue interview' : 'Start interview'}
               </Button>
+              <p className="text-[13px] text-center mt-3">After you start, do not close or refresh this page.</p>
             </>
           ) : (
             <>
@@ -479,6 +477,38 @@ const Notice = ({ icon: Icon, tone = 'text-[#8a6d3f] dark:text-[#c5a880]', title
     </div>
   </Card>
 );
+// A used or expired link: ask the hiring team for a new one.
+const LinkRequest = ({ title, intro, status, onRequest }) => {
+  const [request, setRequest] = useState(status);
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  if (request === 'pending') return <Notice icon={CheckCircle2} tone="text-emerald-600" title="Request sent">Our hiring team will review it. If they approve, you will receive a new link on WhatsApp or by email.</Notice>;
+  if (request === 'rejected') return <Notice icon={AlertCircle} title={title}>Your request for a new link was not approved.</Notice>;
+  const submit = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      await onRequest(reason);
+      setRequest('pending');
+    } catch (err) {
+      setError(messageOf(err, 'Could not send your request. Check your connection and try again.'));
+    } finally { setBusy(false); }
+  };
+  return (
+    <Card>
+      <h2 className="text-xl font-semibold">{title}</h2>
+      <p className="text-sm leading-relaxed mt-2">{intro} If something went wrong, you can ask our hiring team for a new link.</p>
+      <form onSubmit={submit} className="mt-5">
+        <label className="block text-sm font-semibold" htmlFor="reason">What happened?</label>
+        <textarea id="reason" required maxLength={500} rows={3} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="For example: my phone switched off during question 2." className="w-full mt-2 p-3 text-base bg-transparent border luxury-border-thin focus:outline-2 focus:outline-[#7a5f35]" />
+        <Button type="submit" disabled={busy || !reason.trim()} className="mt-4">{busy && <Loader2 size={16} className="animate-spin" />} Ask for a new link</Button>
+      </form>
+      <ErrorText>{error}</ErrorText>
+    </Card>
+  );
+};
 const Button = ({ className = '', ...props }) => (
   <button
     type="button"

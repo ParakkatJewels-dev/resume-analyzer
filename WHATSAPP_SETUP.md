@@ -50,8 +50,9 @@ WhatsApp Manager):
 - **Body** — must have exactly **three** `{{ }}` variables in this order
   (`{{1}}` name, `{{2}}` job title, `{{3}}` upload link):
 
-  > Hi {{1}}! Thanks for your interest in **{{2}}** at Parakkat Jewels. Please **reply
-  > to this message with your résumé** (PDF or Word), or upload it here: {{3}}
+  > Hello {{1}}, this is the Parakkat Jewels recruitment team. You applied for the
+  > **{{2}}** position, and we need your résumé to review your application. Please reply
+  > with your résumé (PDF or Word), or upload it here: {{3}} This is an automated message.
 
   This wording enables **both** return paths — replying with the file *and* the link.
 
@@ -105,10 +106,13 @@ The panel's **"Inbound ready"** badge lights up once the verify token + app secr
    ```
 3. You should receive the template message on WhatsApp.
 4. **Reply to it with a PDF résumé.**
-5. Within a few seconds you get "Got it… under review", and the candidate in the app now
+5. Within a few seconds you get "Thank you… We have received your résumé…", and the candidate in the app now
    has the résumé attached with analysis **queued** (worker scores it).
 
 ---
+
+The bot does not hold conversations. It introduces itself and asks for the résumé, confirms
+when it arrives, and says so if the file type cannot be read. Other messages get no reply.
 
 ## 6. Live Google Sheet
 
@@ -128,7 +132,8 @@ receives the same leads as Meta Lead Ads polling, link only one of them.
 1. Create a second template (Utility) with exactly three body variables, in this order:
 
    > Hi {{1}}, thank you for applying for **{{2}}** at Parakkat Jewels. Please complete your
-   > short video interview here: {{3}} You need a phone or laptop with a camera.
+   > short video interview here: {{3}} You need a phone or laptop with a camera. The link
+   > can be started only once.
 
 2. Once approved, enter its name in **Settings → Integrations → AI video interviews**. Without
    it, invites go by email only.

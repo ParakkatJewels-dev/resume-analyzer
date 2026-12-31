@@ -6,6 +6,7 @@ const { interviewLimiter, interviewIpLimiter } = require('../middleware/rateLimi
 router.use('/:token', interviewIpLimiter, interviewLimiter, c.loadInterview);
 router.get('/:token', c.getPublic);
 router.post('/:token/start', c.start);
+router.post('/:token/request-link', c.requestLink);
 router.post('/:token/events', c.recordEvents);
 router.post('/:token/questions/:index/start', c.startQuestion);
 router.post('/:token/questions/:index/upload', c.createUpload);

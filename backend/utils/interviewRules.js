@@ -24,21 +24,26 @@ function normalizeConfig(raw) {
 }
 
 // --- Link tokens -------------------------------------------------------------
-// `<id>.<hmac>`: nothing secret is stored, so a database leak exposes no working
-// links, and the same link can be rebuilt for a retry or for a recruiter to copy.
+// `<id>.<hmac of id + link version>`: nothing secret is stored, so a database leak
+// exposes no working links, and the current link can be rebuilt for a retry or for
+// a recruiter to copy. Raising the version replaces the link.
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
-const sign = (id) => crypto.createHmac('sha256', String(process.env.JWT_SECRET || ''))
-  .update(`video-interview:${id}`).digest('base64url').slice(0, 32);
+const sign = (id, version) => crypto.createHmac('sha256', String(process.env.JWT_SECRET || ''))
+  .update(`video-interview:${id}:${version}`).digest('base64url').slice(0, 32);
 
-const createToken = (id) => `${id}.${sign(id)}`;
+const createToken = (id, version) => `${id}.${sign(id, version)}`;
 
-function readToken(token) {
-  if (!process.env.JWT_SECRET) return null;
-  const [id, signature, extra] = String(token || '').split('.');
-  if (extra !== undefined || !UUID.test(id) || !signature) return null;
-  const a = Buffer.from(sign(id));
-  const b = Buffer.from(signature);
-  return a.length === b.length && crypto.timingSafeEqual(a, b) ? id : null;
+// The id a token claims to be for. Not proof of anything until isCurrentToken().
+function tokenId(token) {
+  const id = String(token || '').split('.')[0];
+  return UUID.test(id) ? id : null;
+}
+
+function isCurrentToken(token, id, version) {
+  if (!process.env.JWT_SECRET) return false;
+  const a = Buffer.from(createToken(id, version));
+  const b = Buffer.from(String(token || ''));
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
 // --- Integrity ---------------------------------------------------------------
@@ -46,7 +51,7 @@ function readToken(token) {
 // proof: they do not change the score and nobody is rejected because of them.
 const EVENT_TYPES = new Set([
   'tab_hidden', 'window_blur', 'looking_away', 'no_face',
-  'multiple_faces', 'camera_lost', 'tracking_unavailable', 'device_changed',
+  'multiple_faces', 'camera_lost', 'tracking_unavailable', 'new_link',
 ]);
 
 function summarizeIntegrity(events, answers = []) {
@@ -65,7 +70,7 @@ function summarizeIntegrity(events, answers = []) {
   const reasons = [];
   const flag = (severity, text) => reasons.push({ severity, text });
   if (n('multiple_faces')) flag('high', `More than one face seen (${n('multiple_faces')}×)`);
-  if (n('device_changed')) flag('high', 'The link was opened on more than one device');
+  if (n('new_link')) flag('review', `Continued with a new link (${n('new_link')}×)`);
   const left = n('tab_hidden') + n('window_blur');
   if (left) flag(left >= 3 ? 'high' : 'review', `Left the interview window (${left}×)`);
   if (awayPercent >= 20) flag(awayPercent >= 40 ? 'high' : 'review', `Looked away for about ${awayPercent}% of the recording`);
@@ -102,4 +107,4 @@ function normalizeEvaluation(raw, questions, transcripts) {
   };
 }
 
-module.exports = { normalizeConfig, createToken, readToken, EVENT_TYPES, summarizeIntegrity, normalizeEvaluation };
+module.exports = { normalizeConfig, createToken, tokenId, isCurrentToken, EVENT_TYPES, summarizeIntegrity, normalizeEvaluation };

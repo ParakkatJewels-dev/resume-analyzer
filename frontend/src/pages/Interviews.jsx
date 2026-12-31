@@ -82,6 +82,7 @@ const Interviews = () => {
         </select>
         <select aria-label="Status" value={filters.status} onChange={(e) => setFilter({ status: e.target.value })} className={`${selectCls} w-full sm:w-44`}>
           <option value="">Any status</option>
+          <option value="link_request">New link requested</option>
           {Object.entries(STATUS).map(([value, s]) => <option key={value} value={value}>{s.label}</option>)}
         </select>
         {canManage && (
@@ -118,7 +119,10 @@ const Interviews = () => {
                     <Link to={`/interviews/${r._id}`} className="font-semibold text-slate-800 dark:text-slate-100 hover:text-brand-600">{r.candidateName || 'Unnamed'}</Link>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">{r.jobTitle}</p>
                   </td>
-                  <td className="px-4 py-3"><StatusPill status={r.status} /></td>
+                  <td className="px-4 py-3">
+                    <StatusPill status={r.status} />
+                    {r.linkRequest === 'pending' && <p className="mt-1 text-[11px] font-semibold text-amber-700 dark:text-amber-300 whitespace-nowrap">New link requested</p>}
+                  </td>
                   <td className="px-4 py-3"><Score value={r.score} /></td>
                   <td className="px-4 py-3"><Score value={r.resumeScore} /></td>
                   <td className="px-4 py-3"><IntegrityPill integrity={r.integrity} /></td>

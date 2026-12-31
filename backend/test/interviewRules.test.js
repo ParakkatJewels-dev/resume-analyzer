@@ -2,7 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 
 process.env.JWT_SECRET = 'interview-test-secret';
-const { normalizeConfig, createToken, readToken, summarizeIntegrity, normalizeEvaluation } = require('../utils/interviewRules');
+const { normalizeConfig, createToken, tokenId, isCurrentToken, summarizeIntegrity, normalizeEvaluation } = require('../utils/interviewRules');
 
 const ID = '11111111-2222-4333-8444-555555555555';
 
@@ -19,13 +19,13 @@ test('normalizeConfig fills defaults and clamps out-of-range values', () => {
   assert.equal(c.questions[0], 'a');
 });
 
-test('link tokens round-trip and reject anything altered', () => {
-  const token = createToken(ID);
-  assert.equal(readToken(token), ID);
-  assert.equal(readToken(token.replace('11111111', '21111111')), null);
-  assert.equal(readToken(`${token}x`), null);
-  assert.equal(readToken(`${token}.x`), null);
-  for (const bad of [ID, '', null, `${ID}.`]) assert.equal(readToken(bad), null);
+test('only the current, unaltered link is accepted', () => {
+  const token = createToken(ID, 1);
+  assert.equal(tokenId(token), ID);
+  assert.equal(tokenId('nope'), null);
+  assert.equal(isCurrentToken(token, ID, 1), true);
+  assert.equal(isCurrentToken(token, ID, 2), false); // replaced by a new link
+  for (const bad of [`${token}x`, `${token}.x`, ID, '', null, `${ID}.`]) assert.equal(isCurrentToken(bad, ID, 1), false);
 });
 
 test('integrity: clean recordings stay clear, brief glances are ignored', () => {

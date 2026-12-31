@@ -5,7 +5,8 @@ const CandidateRepo = require('../models/candidateRepo');
 const AuditRepo = require('../models/auditRepo');
 const Storage = require('../services/interviewStorage');
 const Interviews = require('../services/videoInterviewService');
-const { readToken, summarizeIntegrity, EVENT_TYPES } = require('../utils/interviewRules');
+const NotificationRepo = require('../models/notificationRepo');
+const { tokenId, isCurrentToken, summarizeIntegrity, EVENT_TYPES } = require('../utils/interviewRules');
 
 const LATE_GRACE_MS = 15000;             // network delay between the clock and the request
 const UPLOAD_WINDOW_MS = 60 * 60 * 1000; // a slow phone may need a while to upload
@@ -31,9 +32,9 @@ const isOver = (row) => !['invited', 'in_progress'].includes(row.status) || new 
 
 exports.loadInterview = async (req, res, next) => {
   try {
-    const id = readToken(req.params.token);
+    const id = tokenId(req.params.token);
     const row = id && await Repo.findById(id);
-    if (!row || row.status === 'queued' || await CandidateRepo.isDeleted(row.candidate_id)) {
+    if (!row || !isCurrentToken(req.params.token, id, row.link_version) || row.status === 'queued' || await CandidateRepo.isDeleted(row.candidate_id)) {
       return res.status(404).json({ success: false, message: 'This interview link is not valid.' });
     }
     req.interview = row;
@@ -44,9 +45,13 @@ exports.loadInterview = async (req, res, next) => {
   }
 };
 
-const requireActive = (row) => {
+// A link is started once: only the page that started it may carry on.
+const isOwnSession = (req) => Boolean(req.interview.session_id) && req.interview.session_id === sha(String(req.body.sessionId || ''));
+const requireActive = (req) => {
+  const row = req.interview;
   if (row.status !== 'in_progress') throw httpError(409, 'This interview is not in progress.');
   if (isOver(row)) throw httpError(410, 'This interview has expired.');
+  if (!isOwnSession(req)) throw httpError(409, 'This interview was started on another page.');
 };
 
 const questionIndex = (req) => {
@@ -65,7 +70,9 @@ exports.getPublic = handler(async (req, res) => {
   ok(res, {
     name: candidate?.name || '',
     jobTitle: job?.title || 'the role',
-    state: done ? 'done' : isOver(row) ? 'expired' : row.status,
+    // Opening a link that was already started never resumes it.
+    state: done ? 'done' : isOver(row) ? 'expired' : row.status === 'in_progress' ? 'used' : row.status,
+    linkRequest: row.link_request,
     questionCount: row.questions.length,
     currentQuestion: row.current_question,
     prepSeconds: row.config.prepSeconds,
@@ -74,29 +81,52 @@ exports.getPublic = handler(async (req, res) => {
   });
 });
 
-// POST /api/public/interview/:token/start   { consent: true, deviceId }
+// POST /api/public/interview/:token/start   { consent: true, sessionId }
 exports.start = handler(async (req, res) => {
   const row = req.interview;
   if (isOver(row)) throw httpError(410, 'This interview has expired or is already complete.');
-  const device = sha(String(req.body.deviceId || ''));
-  if (row.status === 'in_progress') {
-    if (row.device_id !== device) {
-      await Repo.addEvents([{ interview_id: row.id, question_index: row.current_question, type: 'device_changed', duration_ms: 0 }]);
-      await Repo.update(row.id, { device_id: device });
-    }
-    return ok(res, { currentQuestion: row.current_question });
-  }
+  // The same page may repeat the call, for example after a lost response.
+  if (row.status === 'in_progress' && isOwnSession(req)) return ok(res, { currentQuestion: row.current_question });
+  if (row.status !== 'invited') throw httpError(409, 'This link has already been used.');
+  if (!/^[\w-]{16,64}$/.test(String(req.body.sessionId || ''))) throw httpError(400, 'Please refresh the page and try again.');
   if (req.body.consent !== true) throw httpError(400, 'Please agree to the recording first.');
   const at = new Date().toISOString();
   // Someone who starts just before the deadline still gets time to finish.
   const expiresAt = new Date(Math.max(new Date(row.expires_at), Date.now() + 2 * 60 * 60 * 1000)).toISOString();
-  await Repo.update(row.id, { status: 'in_progress', consent_at: at, started_at: at, device_id: device, expires_at: expiresAt }, { status: 'invited' });
-  return ok(res, { currentQuestion: 0 });
+  // Guarded on the status, so of two people opening the link only one can start.
+  const started = await Repo.update(row.id, {
+    status: 'in_progress', consent_at: at, started_at: row.started_at || at, session_id: sha(req.body.sessionId), expires_at: expiresAt,
+  }, { status: 'invited', link_version: row.link_version });
+  if (!started) throw httpError(409, 'This link has already been used.');
+  return ok(res, { currentQuestion: row.current_question });
+});
+
+// POST /api/public/interview/:token/request-link   { reason }
+// For someone whose link was already started or has expired. A recruiter decides.
+exports.requestLink = handler(async (req, res) => {
+  const row = req.interview;
+  const usable = ['in_progress', 'expired'].includes(row.status) || (row.status === 'invited' && isOver(row));
+  if (!usable) throw httpError(409, 'A new link cannot be requested for this interview.');
+  if (row.link_request) throw httpError(409, 'You have already asked for a new link.');
+  const reason = String(req.body.reason || '').trim().slice(0, 500);
+  if (!reason) throw httpError(400, 'Please tell us what happened.');
+  const updated = await Repo.update(row.id, {
+    link_request: 'pending', link_request_reason: reason, link_requested_at: new Date().toISOString(),
+  }, { status: row.status, link_request: '' });
+  if (!updated) throw httpError(409, 'You have already asked for a new link.');
+  try {
+    const candidate = await CandidateRepo.findByIdApi(row.candidate_id);
+    await Promise.all(['Admin', 'Recruiter'].map((targetRole) => NotificationRepo.create({
+      title: 'New interview link requested', senderName: 'Video interviews', targetType: 'role', targetRole,
+      message: `${candidate?.name || 'A candidate'} asked for a new video interview link. Approve or decline it under Video Interviews.`,
+    })));
+  } catch (err) { console.error('[interview] link request notification failed:', err.message); }
+  ok(res, { linkRequest: 'pending' });
 });
 
 // POST /api/public/interview/:token/questions/:index/start
 exports.startQuestion = handler(async (req, res) => {
-  requireActive(req.interview);
+  requireActive(req);
   const index = questionIndex(req);
   const answer = await Repo.startAnswer(req.interview.id, index);
   ok(res, { question: req.interview.questions[index], elapsedMs: Math.max(0, Date.now() - new Date(answer.started_at)) });
@@ -106,7 +136,7 @@ exports.startQuestion = handler(async (req, res) => {
 // Called when recording stops. Returns a one-off URL to upload the video to.
 exports.createUpload = handler(async (req, res) => {
   const row = req.interview;
-  requireActive(row);
+  requireActive(req);
   const index = questionIndex(req);
   const mime = String(req.body.mimeType || '').split(';')[0];
   if (!Storage.isSupportedType(mime)) throw httpError(400, 'This video format is not supported.');
@@ -131,7 +161,7 @@ exports.createUpload = handler(async (req, res) => {
 // POST /api/public/interview/:token/questions/:index/complete   { skipped? }
 exports.completeQuestion = handler(async (req, res) => {
   const row = req.interview;
-  requireActive(row);
+  requireActive(req);
   const index = questionIndex(req);
   const answer = await Repo.findAnswer(row.id, index);
   if (!answer) throw httpError(409, 'Start the question first.');
@@ -153,9 +183,9 @@ exports.completeQuestion = handler(async (req, res) => {
 // POST /api/public/interview/:token/events   { events: [{ type, question, durationMs }] }
 exports.recordEvents = handler(async (req, res) => {
   const row = req.interview;
-  if (row.status !== 'in_progress') return ok(res, { stored: 0 });
+  if (row.status !== 'in_progress' || !isOwnSession(req)) return ok(res, { stored: 0 });
   const events = (Array.isArray(req.body.events) ? req.body.events : []).slice(0, 50)
-    .filter((e) => EVENT_TYPES.has(e?.type) && e.type !== 'device_changed')
+    .filter((e) => EVENT_TYPES.has(e?.type) && e.type !== 'new_link')
     .map((e) => ({
       interview_id: row.id,
       question_index: Math.min(Math.max(0, parseInt(e.question, 10) || 0), row.questions.length - 1),
@@ -174,6 +204,7 @@ const toListItem = (r) => ({
   jobTitle: r.job_title, status: r.status, score: r.score, resumeScore: Number(r.resume_score) || 0,
   integrity: r.integrity, summary: r.evaluation?.summary || '', inviteChannels: r.invite_channels,
   invitedAt: r.invited_at, expiresAt: r.expires_at, submittedAt: r.submitted_at, lastError: r.last_error,
+  linkRequest: r.link_request,
 });
 
 const findOr404 = async (id) => {
@@ -208,6 +239,7 @@ exports.get = handler(async (req, res) => {
   }));
   ok(res, {
     _id: row.id, status: row.status, score: row.score, lastError: row.last_error,
+    linkRequest: row.link_request, linkRequestReason: row.link_request_reason, linkRequestedAt: row.link_requested_at,
     candidate: { _id: candidate._id, name: candidate.name, resumeScore: candidate.aiAnalysis?.overallScore || 0 },
     jobTitle: job?.title || '',
     inviteChannels: row.invite_channels, invitedAt: row.invited_at, expiresAt: row.expires_at,
@@ -245,13 +277,22 @@ exports.createTop = handler(async (req, res) => {
   ok(res, { invited }, invited ? `${invited} interview invite(s) queued for "${job.title}".` : 'Everyone with a résumé score has already been invited.');
 });
 
-// POST /api/interviews/:id/resend: send again and restart the deadline.
-exports.resend = handler(async (req, res) => {
+// POST /api/interviews/:id/new-link: send a fresh link, also to approve a request.
+exports.newLink = handler(async (req, res) => {
   const row = await findOr404(req.params.id);
-  if (row.started_at || !['invited', 'expired'].includes(row.status)) throw httpError(409, 'Only an interview that has not been started can be sent again.');
-  await Interviews.requeue(row.id, 'queued', {}, { status: row.status });
-  audit(req, 'interview.resend', row, 'Video interview invite sent again');
-  ok(res, null, 'The invite will be sent again shortly.');
+  if (!['invited', 'in_progress', 'expired'].includes(row.status)) throw httpError(409, 'A new link can only be sent for an unfinished interview.');
+  if (!(await Interviews.sendNewLink(row))) throw httpError(409, 'This interview has just changed. Please refresh and try again.');
+  const approved = row.link_request === 'pending';
+  audit(req, 'interview.new_link', row, approved ? 'Approved a request for a new video interview link' : 'Sent a new video interview link');
+  ok(res, null, 'A new link will be sent shortly. The old one no longer works.');
+});
+
+// POST /api/interviews/:id/decline-link
+exports.declineLink = handler(async (req, res) => {
+  const row = await findOr404(req.params.id);
+  if (!(await Repo.update(row.id, { link_request: 'rejected' }, { link_request: 'pending' }))) throw httpError(409, 'There is no request waiting.');
+  audit(req, 'interview.decline_link', row, 'Declined a request for a new video interview link');
+  ok(res, null, 'Request declined.');
 });
 
 // POST /api/interviews/:id/rescore
@@ -266,9 +307,9 @@ exports.rescore = handler(async (req, res) => {
 // GET /api/interviews/:id/link: for sharing by hand.
 exports.getLink = handler(async (req, res) => {
   const row = await findOr404(req.params.id);
-  if (!['invited', 'in_progress'].includes(row.status)) throw httpError(409, 'This interview has no active link.');
+  if (row.status !== 'invited') throw httpError(409, 'This interview has no active link.');
   audit(req, 'interview.link', row, 'Copied a video interview link');
-  ok(res, { url: Interviews.linkFor(row.id) });
+  ok(res, { url: Interviews.linkFor(row) });
 });
 
 // DELETE /api/interviews/:id: removes the recordings and lets the person be invited again.

@@ -21,7 +21,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_ATTEMPTS = 4;
 const CLOSED_STATUSES = ['Rejected', 'Hired'];
 
-const linkFor = (id) => `${appBaseUrl()}/interview/${createToken(id)}`;
+const linkFor = (row) => `${appBaseUrl()}/interview/${createToken(row.id, row.link_version)}`;
 const jobIdOf = (candidate) => candidate.jobId?._id || candidate.jobId;
 
 // Hand a leased row back to the queue after a failure, with growing delays.
@@ -77,6 +77,21 @@ async function inviteTop(job, count, actor) {
   return invited;
 }
 
+// Replace the link and send the new one; the old link stops working. Finished
+// answers are kept, and the interview continues at the question that was cut off.
+// Returns null when the interview changed in the meantime.
+async function sendNewLink(row) {
+  const updated = await requeue(row.id, 'queued', {
+    link_version: row.link_version + 1, session_id: null,
+    link_request: '', link_request_reason: null, link_requested_at: null,
+  }, { status: row.status, link_version: row.link_version, current_question: row.current_question });
+  if (updated && row.started_at) {
+    await Repo.removeUnfinishedAnswer(row.id, row.current_question);
+    await Repo.addEvents([{ interview_id: row.id, question_index: row.current_question, type: 'new_link', duration_ms: 0 }]);
+  }
+  return updated;
+}
+
 async function sendInvite(row) {
   const [settings, job, candidate] = await Promise.all([
     SettingsRepo.get(), JobRepo.findById(row.job_id), CandidateRepo.findByIdApi(row.candidate_id),
@@ -92,7 +107,7 @@ async function sendInvite(row) {
     await Repo.update(row.id, { questions, config });
   }
 
-  const link = linkFor(row.id);
+  const link = linkFor(row);
   const [whatsapp, email] = await Promise.all([
     WhatsApp.sendInterviewInvite(settings, { toPhone: candidate.phone, name: candidate.name, jobTitle: job.title, link }),
     EmailService.sendVideoInterviewInvite(candidate, { jobTitle: job.title, link, questionCount: questions.length, expiryDays: config.expiryDays }),
@@ -176,6 +191,6 @@ async function sweep() {
 }
 
 module.exports = {
-  linkFor, invite, autoInvite, inviteTop, requeue, sweep,
+  linkFor, sendNewLink, invite, autoInvite, inviteTop, requeue, sweep,
   handleInvite, handleEvaluation, sendInvite, evaluateInterview,
 };

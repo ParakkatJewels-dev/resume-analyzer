@@ -405,7 +405,6 @@ create table if not exists video_interviews (
   questions        jsonb not null default '[]',
   config           jsonb not null default '{}',  -- timing rules frozen at invite time
   current_question integer not null default 0,
-  device_id        text,
   invite_channels  text[] not null default '{}',
   invited_at       timestamptz,
   expires_at       timestamptz,
@@ -424,6 +423,15 @@ create table if not exists video_interviews (
   created_at       timestamptz not null default now(),
   updated_at       timestamptz not null default now()
 );
+-- A link can be started once, by one open page (session_id). Someone who needs
+-- another asks for it, and a recruiter's approval raises link_version, which
+-- changes the link and disables the old one.
+alter table video_interviews add column if not exists session_id text;
+alter table video_interviews add column if not exists link_version integer not null default 1;
+alter table video_interviews add column if not exists link_request text not null default ''
+  check (link_request in ('','pending','rejected'));
+alter table video_interviews add column if not exists link_request_reason text;
+alter table video_interviews add column if not exists link_requested_at timestamptz;
 -- One interview per application: makes automatic invites idempotent.
 create unique index if not exists video_interviews_candidate_idx on video_interviews(candidate_id, job_id);
 create index if not exists video_interviews_queue_idx on video_interviews(status, next_attempt_at)
@@ -504,7 +512,8 @@ create or replace view video_interview_list with (security_invoker = true) as
          v.evaluated_at, v.last_error, v.created_at,
          c.name as candidate_name, c.email as candidate_email, c.phone as candidate_phone,
          coalesce(nullif(c.ai_analysis->>'overallScore','')::numeric, 0) as resume_score,
-         j.title as job_title
+         j.title as job_title,
+         v.link_request, v.link_request_reason, v.link_requested_at
   from video_interviews v
   join candidates c on c.id = v.candidate_id and c.deleted_at is null
   join jobs j on j.id = v.job_id;

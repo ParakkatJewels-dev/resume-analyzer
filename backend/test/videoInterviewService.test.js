@@ -92,3 +92,21 @@ test('scoring reuses saved transcripts and gives up after the last attempt', asy
   await Interviews.handleEvaluation({ ...row, attempts: 4 });
   assert.equal(updates.at(-1).status, 'failed');
 });
+
+test('a new link replaces the old one and repeats only the interrupted question', async () => {
+  const removed = mock.method(Repo, 'removeUnfinishedAnswer', async () => {});
+  const events = mock.method(Repo, 'addEvents', async () => {});
+  const row = { ...queued, status: 'in_progress', link_version: 1, current_question: 1, started_at: 'x' };
+  await Interviews.sendNewLink(row);
+  assert.equal(updates.at(-1).status, 'queued');
+  assert.equal(updates.at(-1).link_version, 2);
+  assert.equal(updates.at(-1).session_id, null);
+  assert.deepEqual(removed.mock.calls[0].arguments, [row.id, 1]);
+  assert.equal(events.mock.calls[0].arguments[0][0].type, 'new_link');
+  assert.notEqual(Interviews.linkFor(row), Interviews.linkFor({ ...row, link_version: 2 }));
+
+  // Changed in the meantime: nothing is discarded.
+  Repo.update.mock.mockImplementation(async () => null);
+  assert.equal(await Interviews.sendNewLink(row), null);
+  assert.equal(removed.mock.callCount(), 1);
+});

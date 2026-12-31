@@ -58,7 +58,15 @@ const InterviewDetail = () => {
       return null;
     } finally { setBusy(''); }
   };
-  const resend = async () => { if (await act('resend', () => api.post(`/interviews/${id}/resend`))) load(); };
+  const newLink = async () => {
+    if (data.status === 'in_progress' && data.linkRequest !== 'pending'
+      && !window.confirm('Send a new link? If the candidate is answering right now, their current page will stop working.')) return;
+    if (await act('newLink', () => api.post(`/interviews/${id}/new-link`))) load();
+  };
+  const declineLink = async () => {
+    if (!window.confirm('Decline this request? The candidate cannot ask again. Any answers they finished will still be scored.')) return;
+    if (await act('decline', () => api.post(`/interviews/${id}/decline-link`))) load();
+  };
   const rescore = async () => { if (await act('rescore', () => api.post(`/interviews/${id}/rescore`))) load(); };
   const copyLink = async () => {
     const res = await act('link', () => api.get(`/interviews/${id}/link`));
@@ -66,7 +74,7 @@ const InterviewDetail = () => {
     const { url } = res.data.data;
     try {
       await navigator.clipboard.writeText(url);
-      setFlash({ ok: true, text: 'Link copied. Anyone with this link can take the interview, so send it only to the candidate.' });
+      setFlash({ ok: true, text: 'Link copied. It can be started only once, so send it only to the candidate.' });
     } catch { window.prompt('Copy this link:', url); }
   };
   const remove = async () => {
@@ -92,8 +100,8 @@ const InterviewDetail = () => {
         <StatusPill status={data.status} />
         {canManage && (
           <div className="flex flex-wrap gap-2 sm:ml-auto">
-            {['invited', 'in_progress'].includes(data.status) && <button onClick={copyLink} disabled={!!busy} className={btnCls}>{spin('link', Copy)} Copy link</button>}
-            {!started && ['invited', 'expired'].includes(data.status) && <button onClick={resend} disabled={!!busy} className={btnCls}>{spin('resend', Send)} Send again</button>}
+            {data.status === 'invited' && <button onClick={copyLink} disabled={!!busy} className={btnCls}>{spin('link', Copy)} Copy link</button>}
+            {data.linkRequest !== 'pending' && ['invited', 'in_progress', 'expired'].includes(data.status) && <button onClick={newLink} disabled={!!busy} className={btnCls}>{spin('newLink', Send)} Send new link</button>}
             {['completed', 'failed'].includes(data.status) && <button onClick={rescore} disabled={!!busy} className={btnCls}>{spin('rescore', RefreshCw)} Score again</button>}
             <button onClick={remove} disabled={!!busy} className={`${btnCls} hover:text-rose-600`}>{spin('delete', Trash2)} Delete</button>
           </div>
@@ -104,6 +112,21 @@ const InterviewDetail = () => {
         <div role="status" className={`flex items-center gap-2 p-3 rounded-xl text-xs font-medium border ${flash.ok ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/20' : 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/20'}`}>
           {flash.ok ? <CheckCircle2 size={14} /> : <AlertCircle size={14} />} {flash.text}
         </div>
+      )}
+      {data.linkRequest === 'pending' && (
+        <section className="flex flex-wrap items-center gap-3 p-4 rounded-2xl border bg-amber-500/10 border-amber-500/30 text-xs text-slate-800 dark:text-slate-100">
+          <div className="flex-1 min-w-60">
+            <h3 className="text-sm font-bold">The candidate asked for a new link</h3>
+            <p className="mt-1 leading-relaxed break-words">“{data.linkRequestReason}” · {fmtWhen(data.linkRequestedAt)}</p>
+            {started && <p className="mt-1 leading-relaxed">If you approve, finished answers are kept and they continue from the question that was interrupted.</p>}
+          </div>
+          {canManage && (
+            <div className="flex gap-2">
+              <button onClick={newLink} disabled={!!busy} className="flex items-center gap-1.5 px-3 py-2 bg-brand-600 hover:bg-brand-700 disabled:opacity-40 text-white rounded-xl text-xs font-semibold transition">{spin('newLink', Send)} Approve and send</button>
+              <button onClick={declineLink} disabled={!!busy} className={btnCls}>Decline</button>
+            </div>
+          )}
+        </section>
       )}
       {data.lastError && (
         <div className="flex items-start gap-2 p-3 rounded-xl text-xs border bg-amber-500/10 text-amber-800 dark:text-amber-200 border-amber-500/20"><AlertTriangle size={14} className="shrink-0 mt-0.5" /> {data.lastError}</div>

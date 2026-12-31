@@ -33,10 +33,9 @@ async function processMessage(settings, msg) {
   if (!lead) return { status: 'no_match', from: msg.from };
 
   const isMedia = msg.mediaId && (msg.type === 'document' || msg.type === 'image');
-  if (!isMedia) {
-    await WhatsApp.sendText(settings, msg.from, 'Please attach your résumé as a PDF or Word document to complete your application.');
-    return { status: 'nudged', candidate: lead._id };
-  }
+  // One-way bot: it asks for the résumé and confirms it. It does not chat, so
+  // ordinary messages get no reply.
+  if (!isMedia) return { status: 'ignored', candidate: lead._id };
 
   let media;
   try {
@@ -69,7 +68,7 @@ async function processMessage(settings, msg) {
     entityType: 'candidate', entityId: lead._id,
     summary: `Résumé received via WhatsApp for ${lead.name || 'lead'} → queued for analysis`,
   });
-  await WhatsApp.sendText(settings, msg.from, `Got it${lead.name ? ', ' + lead.name : ''}! Your résumé was received and is under review. Thank you.`);
+  await WhatsApp.sendText(settings, msg.from, `Thank you${lead.name ? ', ' + lead.name : ''}. We have received your résumé and our team is reviewing it. If you are selected for the next step, we will send your video interview link here. This is an automated number, so replies are not read.`);
   return { status: 'attached', candidate: lead._id };
 }
 

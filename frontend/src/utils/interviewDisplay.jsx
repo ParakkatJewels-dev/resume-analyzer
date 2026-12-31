@@ -18,7 +18,7 @@ const INTEGRITY = {
 export const EVENT_LABEL = {
   tab_hidden: 'Left the page', window_blur: 'Switched window',
   looking_away: 'Looked away', no_face: 'Face not visible', multiple_faces: 'Another face in view',
-  camera_lost: 'Camera interrupted', tracking_unavailable: 'Eye tracking unavailable', device_changed: 'Changed device',
+  camera_lost: 'Camera interrupted', tracking_unavailable: 'Eye tracking unavailable', new_link: 'Continued with a new link',
 };
 
 const Pill = ({ meta, title }) => (

@@ -57,6 +57,9 @@ const VideoInterviewRepo = {
 
   updateAnswer: (id, index, patch) => run(getClient().from(ANSWERS).update(patch).eq('interview_id', id).eq('question_index', index).select('*').maybeSingle()),
 
+  // Forget a question that was opened but never finished, so it can be asked again.
+  removeUnfinishedAnswer: (id, index) => run(getClient().from(ANSWERS).delete().eq('interview_id', id).eq('question_index', index).is('completed_at', null)),
+
   // --- Integrity events -----------------------------------------------------
   addEvents: (rows) => run(getClient().from(EVENTS).insert(rows)),
   listEvents: (id, limit = 1000) => run(getClient().from(EVENTS).select('*').eq('interview_id', id).order('id', { ascending: true }).limit(limit)),
@@ -71,7 +74,8 @@ const VideoInterviewRepo = {
     let q = getClient().from('video_interview_list').select('*', { count: 'exact' });
     if (jobId) q = q.eq('job_id', jobId);
     if (candidateId) q = q.eq('candidate_id', candidateId);
-    if (status) q = q.eq('status', status);
+    if (status === 'link_request') q = q.eq('link_request', 'pending');
+    else if (status) q = q.eq('status', status);
     const from = (page - 1) * pageSize;
     const { data, error, count } = await q
       .order('score', { ascending: false, nullsFirst: false })
@@ -91,7 +95,8 @@ const VideoInterviewRepo = {
   remove: (id) => run(getClient().from(TABLE).delete().eq('id', id)),
 
   // --- Housekeeping ---------------------------------------------------------
-  listOverdue: (status, limit = 200) => run(getClient().from(TABLE).select('id').eq('status', status).lt('expires_at', now()).limit(limit)),
+  // Someone waiting for a decision on a new link is left alone.
+  listOverdue: (status, limit = 200) => run(getClient().from(TABLE).select('id').eq('status', status).neq('link_request', 'pending').lt('expires_at', now()).limit(limit)),
 
   listStorageDeletions: (limit = 100) => run(getClient().from('storage_deletions').select('id, path').order('id', { ascending: true }).limit(limit)),
   clearStorageDeletions: (ids) => run(getClient().from('storage_deletions').delete().in('id', ids)),
