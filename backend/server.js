@@ -4,6 +4,7 @@ const helmet = require('helmet');
 const path = require('path');
 const dotenv = require('dotenv');
 const { weakness } = require('./utils/signingSecret');
+const logUrl = require('./utils/logUrl');
 
 // Load environment variables
 dotenv.config();
@@ -125,9 +126,7 @@ app.use(express.json({
 
 // Simple request logger
 app.use((req, res, next) => {
-  // Interview links are credentials, so they are kept out of the logs.
-  const url = req.originalUrl.replace(/(\/public\/interview\/)[^/?]+/, '$1[link]');
-  console.log(`[${new Date().toISOString()}] ${req.method} ${url}`);
+  console.log(`[${new Date().toISOString()}] ${req.method} ${logUrl(req.originalUrl)}`);
   next();
 });
 
