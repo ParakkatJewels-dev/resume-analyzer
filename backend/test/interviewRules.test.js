@@ -2,7 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 
 process.env.JWT_SECRET = 'unit-only-7Qm2Vx9Lr4Tz8Kb1Nc6Wd3Hf5Jg0';
-const { normalizeConfig, createToken, tokenId, isCurrentToken, summarizeIntegrity, normalizeEvaluation } = require('../utils/interviewRules');
+const { normalizeConfig, createToken, tokenId, isCurrentToken, summarizeIntegrity, normalizeEvaluation, lostAnswers } = require('../utils/interviewRules');
 
 const ID = '11111111-2222-4333-8444-555555555555';
 
@@ -50,4 +50,16 @@ test('scoring averages every question and gives unanswered ones zero', () => {
   assert.equal(score, 30); // 90 + 0 + 0: the model cannot award marks for silence
   assert.equal(evaluation.answers[1].score, 0);
   assert.throws(() => normalizeEvaluation({ answers: [] }, ['a'], ['spoke']), /did not score question 1/);
+});
+
+test('an answer lost to a microphone fault is not counted, and never becomes a zero', () => {
+  const events = [{ type: 'mic_lost', question_index: 1 }, { type: 'mic_lost', question_index: 0 }, { type: 'looking_away', question_index: 2 }];
+  assert.deepEqual(lostAnswers(events, ['spoke', '', '']), [1]); // heard anyway; lost; silent without a fault
+  const raw = { answers: [{ index: 0, score: 80 }] };
+  const { score, evaluation } = normalizeEvaluation(raw, ['a', 'b', 'c'], ['spoke', '', ''], [1]);
+  assert.equal(score, 40); // 80 and 0: silence without a fault still counts
+  assert.deepEqual(evaluation.answers.map((a) => a.score), [80, null, 0]);
+  assert.equal(normalizeEvaluation({}, ['a', 'b'], ['', ''], [0, 1]).score, null);
+  assert.equal(normalizeEvaluation({}, ['a'], ['']).score, 0);
+  assert.equal(summarizeIntegrity(events, []).level, 'review');
 });

@@ -17,8 +17,21 @@ import { Proctor } from '../utils/proctor';
 const FORMATS = ['video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4'];
 const MIN_ANSWER_MS = 3000; // less than this left = time is up
 const STOP_WAIT_MS = 4000; // how long the browser may take to close a recording
+const FIRST_DATA_MS = 3000; // a healthy recorder delivers its first part within this
 
 const canRecord = () => Boolean(navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
+// Phones can cut off the microphone mid-interview (a call, another app). The
+// browser then records silence, or nothing at all, without reporting an error.
+const micWorks = (stream) => stream?.getAudioTracks().some((t) => t.readyState === 'live' && !t.muted) || false;
+const openCamera = async () => {
+  const stream = await navigator.mediaDevices.getUserMedia({
+    video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 20, max: 30 } },
+    audio: { echoCancellation: true, noiseSuppression: true },
+  });
+  // Some phones report a new microphone as muted for a moment.
+  for (let i = 0; i < 15 && !micWorks(stream); i++) await new Promise((done) => setTimeout(done, 100));
+  return stream;
+};
 const messageOf = (err, fallback) => err.response?.data?.message || fallback;
 const clock = (ms) => {
   const s = Math.max(0, Math.ceil(ms / 1000));
@@ -59,6 +72,7 @@ const VideoInterview = () => {
   const [waited, setWaited] = useState(false);
   const [tracking, setTracking] = useState('loading');
   const [finishing, setFinishing] = useState(false);
+  const [live, setLive] = useState(false); // the recorder has delivered something
 
   const videoRef = useRef(null);
   const streamRef = useRef(null);
@@ -106,23 +120,34 @@ const VideoInterview = () => {
   }, []);
 
   // ------------------------------------------------------------ camera check
+  // The camera or microphone went away: save what we have, then check both again.
+  const deviceLost = useCallback((type) => {
+    proctorRef.current?.add(type, 0);
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
+    setCamera('off');
+    setHeard(false);
+    setWaited(false);
+    if (recordingRef.current) recordingRef.current.stop();
+    else setPhase((p) => (p === 'ready' ? 'check' : p));
+  }, []);
+
+  const takeStream = useCallback((stream) => {
+    streamRef.current?.getTracks().forEach((t) => t.stop()); // does not fire `ended`
+    streamRef.current = stream;
+    for (const track of stream.getTracks()) {
+      track.addEventListener('ended', () => {
+        if (streamRef.current === stream) deviceLost(track.kind === 'audio' ? 'mic_lost' : 'camera_lost');
+      });
+    }
+    attachVideo(videoRef.current);
+  }, [attachVideo, deviceLost]);
+
   const startCamera = useCallback(async () => {
     setError('');
     setCamera('starting');
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 20, max: 30 } },
-        audio: { echoCancellation: true, noiseSuppression: true },
-      });
-      streamRef.current = stream;
-      stream.getVideoTracks()[0].addEventListener('ended', () => {
-        // Unplugged, or permission withdrawn: save what we have, then ask again.
-        proctorRef.current?.add('camera_lost', 0);
-        streamRef.current = null;
-        setCamera('off');
-        if (recordingRef.current) recordingRef.current.stop();
-        else setPhase((p) => (p === 'ready' ? 'check' : p));
-      });
+      takeStream(await openCamera());
       proctorRef.current ??= new Proctor({
         send: (events) => send('/events', { events }),
         onStatus: setTracking,
@@ -138,7 +163,7 @@ const VideoInterview = () => {
         NotReadableError: 'Your camera is being used by another app. Close it and try again.',
       }[err.name] || 'Could not start the camera. Please try again.');
     }
-  }, [send, attachVideo]);
+  }, [send, attachVideo, takeStream]);
 
   // Microphone test, plus a way forward if a check never passes on this device.
   useEffect(() => {
@@ -217,14 +242,18 @@ const VideoInterview = () => {
     }
   };
 
-  const record = () => {
+  const record = (attempt = 1) => {
     const type = FORMATS.find((f) => MediaRecorder.isTypeSupported(f));
     const recorder = new MediaRecorder(streamRef.current, {
       ...(type ? { mimeType: type } : {}), videoBitsPerSecond: 400000, audioBitsPerSecond: 64000,
     });
     const chunks = [];
     const began = performance.now();
-    recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+    recorder.ondataavailable = (e) => {
+      if (!e.data.size || finished) return;
+      chunks.push(e.data);
+      setLive(true);
+    };
     let endedAt = null;
     let waiting = null;
     let finished = false;
@@ -232,11 +261,19 @@ const VideoInterview = () => {
       if (finished) return;
       finished = true;
       clearTimeout(waiting);
+      clearTimeout(firstData);
       recordingRef.current = null;
       const plain = (recorder.mimeType || type || 'video/webm').split(';')[0];
       const blob = new Blob(chunks, { type: plain });
       if (blob.size) answerRef.current = { blob, type: plain, durationMs: Math.round((endedAt ?? performance.now()) - began) };
-      else proctorRef.current?.add('camera_lost', 0); // nothing was recorded: tell the reviewer why
+      if (streamRef.current && (!blob.size || !micWorks(streamRef.current))) { // tell the reviewer why
+        proctorRef.current?.add(micWorks(streamRef.current) ? 'camera_lost' : 'mic_lost', 0);
+        streamRef.current.getTracks().forEach((t) => t.stop());
+        streamRef.current = null; // the next question starts with a new check
+        setCamera('off');
+        setHeard(false);
+        setWaited(false);
+      }
       saveRef.current();
     };
     // A recorder can be paused by the browser, or never confirm that it stopped.
@@ -248,24 +285,67 @@ const VideoInterview = () => {
       waiting = setTimeout(finish, STOP_WAIT_MS);
       try { if (recorder.state !== 'inactive') recorder.stop(); } catch { /* the timeout saves it */ }
     };
+    // Nothing arrives although the recorder claims to run: start again with a
+    // newly opened camera and microphone, and give the lost time back.
+    const firstData = setTimeout(async () => {
+      if (chunks.length || finished || waiting || attempt > 1) {
+        if (!chunks.length) stop();
+        return;
+      }
+      finished = true;
+      recordingRef.current = null;
+      try { recorder.stop(); } catch { /* already stopped */ }
+      try {
+        takeStream(await openCamera());
+        timing.current.ends += performance.now() - began;
+        recordRef.current(attempt + 1);
+      } catch { deviceLost('mic_lost'); saveRef.current(); }
+    }, FIRST_DATA_MS);
     recorder.onstop = finish;
     recorder.onerror = stop;
     recorder.start(1000);
     recordingRef.current = { stop };
     setFinishing(false);
+    setLive(false);
     proctorRef.current?.setRecording(true);
     setPhase('recording');
+  };
+
+  // After the time to prepare. The camera or microphone may have gone meanwhile.
+  const beginRecording = async () => {
+    try {
+      if (!micWorks(streamRef.current)) {
+        const began = performance.now();
+        takeStream(await openCamera());
+        setCamera('on');
+        timing.current.ends += performance.now() - began;
+      }
+      record();
+    } catch { // no camera or microphone, or this browser refused to record
+      deviceLost(micWorks(streamRef.current) ? 'camera_lost' : 'mic_lost');
+      save();
+    }
   };
 
   // Timers and recorder callbacks outlive the render that created them.
   const saveRef = useRef(save);
   const recordRef = useRef(record);
-  useEffect(() => { saveRef.current = save; recordRef.current = record; });
+  const beginRef = useRef(beginRecording);
+  useEffect(() => { saveRef.current = save; recordRef.current = record; beginRef.current = beginRecording; });
 
   const timing = useRef({ prepEnds: 0, ends: 0 });
   const showQuestion = async () => {
     setBusy(true);
     setError('');
+    if (!micWorks(streamRef.current)) { // before the question is shown, so no time is lost
+      try { takeStream(await openCamera()); } catch { /* checked below */ }
+      if (!micWorks(streamRef.current)) {
+        deviceLost('mic_lost');
+        setError('Your microphone stopped working. Close other apps that may be using it, then turn it on again.');
+        setBusy(false);
+        return;
+      }
+    }
     try {
       const { data } = await send(`/questions/${index}/start`);
       const began = performance.now() - data.data.elapsedMs;
@@ -291,17 +371,24 @@ const VideoInterview = () => {
       clearInterval(timer);
       if (phase === 'recording') {
         recordingRef.current?.stop();
-      } else if (streamRef.current) {
-        try { recordRef.current(); } catch { // this browser refused to record
-          proctorRef.current?.add('camera_lost', 0);
-          saveRef.current();
-        }
-      } else saveRef.current(); // the camera went away during preparation
+      } else beginRef.current();
     };
     const timer = setInterval(tick, 200);
     tick();
     return () => clearInterval(timer);
   }, [phase]);
+
+  // A microphone that stays muted records nothing: stop instead of letting the
+  // person talk to a page that cannot hear them.
+  useEffect(() => {
+    if (phase !== 'recording') return undefined;
+    let silent = 0;
+    const timer = setInterval(() => {
+      silent = streamRef.current && !micWorks(streamRef.current) ? silent + 1 : 0;
+      if (silent === 4) deviceLost('mic_lost');
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [phase, deviceLost]);
 
   // ------------------------------------------------------------------ screens
   if (phase === 'loading') {
@@ -467,7 +554,7 @@ const VideoInterview = () => {
         <Step index={index} count={info.questionCount} />
         <span className={`flex items-center gap-2 text-sm font-semibold tabular-nums ${recording ? 'text-rose-700 dark:text-rose-400' : ''}`}>
           {recording && <span className="h-2.5 w-2.5 rounded-full bg-rose-600 animate-pulse" aria-hidden />}
-          {recording ? 'Recording' : 'Recording starts in'} {clock(left)}
+          {!recording ? 'Recording starts in' : live ? 'Recording' : 'Starting the recorder…'} {(!recording || live) && clock(left)}
         </span>
       </div>
       <h2 className="text-lg sm:text-2xl font-semibold leading-snug mt-4 select-none">{question}</h2>
@@ -478,7 +565,7 @@ const VideoInterview = () => {
         )}
       </div>
       {recording ? (
-        <Button onClick={() => recordingRef.current?.stop()} disabled={finishing} className="mt-5">
+        <Button onClick={() => recordingRef.current?.stop()} disabled={finishing || !live} className="mt-5">
           {finishing ? <Loader2 size={16} className="animate-spin" /> : <Square size={14} fill="currentColor" />} {finishing ? 'Finishing…' : 'Finish answer'}
         </Button>
       ) : (

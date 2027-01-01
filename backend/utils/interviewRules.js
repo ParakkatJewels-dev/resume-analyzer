@@ -51,7 +51,7 @@ function isCurrentToken(token, id, version) {
 // proof: they do not change the score and nobody is rejected because of them.
 const EVENT_TYPES = new Set([
   'tab_hidden', 'window_blur', 'looking_away', 'no_face',
-  'multiple_faces', 'camera_lost', 'tracking_unavailable', 'new_link',
+  'multiple_faces', 'camera_lost', 'mic_lost', 'tracking_unavailable', 'new_link',
 ]);
 
 function summarizeIntegrity(events, answers = []) {
@@ -76,6 +76,7 @@ function summarizeIntegrity(events, answers = []) {
   if (awayPercent >= 20) flag(awayPercent >= 40 ? 'high' : 'review', `Looked away for about ${awayPercent}% of the recording`);
   if ((durations.no_face || 0) >= 5000) flag('review', `No face visible for ${Math.round(durations.no_face / 1000)}s`);
   if (n('camera_lost')) flag('review', 'The camera was interrupted');
+  if (n('mic_lost')) flag('review', 'The microphone was interrupted');
   if (lateAnswers) flag('review', `${lateAnswers} answer(s) recorded past the time limit`);
   if (n('tracking_unavailable')) flag('review', 'Eye tracking could not run on this device');
 
@@ -86,18 +87,21 @@ function summarizeIntegrity(events, answers = []) {
 // --- Scoring -----------------------------------------------------------------
 // The overall score is the plain average over ALL questions (an unanswered one
 // scores 0), computed here so the model cannot pick a total that disagrees with
-// its own per-question marks.
-function normalizeEvaluation(raw, questions, transcripts) {
+// its own per-question marks. An answer lost to a camera or microphone fault is
+// left out: a technical problem says nothing about the person.
+function normalizeEvaluation(raw, questions, transcripts, lost = []) {
   const given = Array.isArray(raw?.answers) ? raw.answers : [];
   const list = (v) => (Array.isArray(v) ? v.map(String).filter(Boolean).slice(0, 6) : []);
   const answers = questions.map((_, index) => {
+    if (lost.includes(index)) return { index, score: null, feedback: 'Not recorded because of a camera or microphone problem. Not counted in the score.' };
     if (!transcripts[index]) return { index, score: 0, feedback: 'No spoken answer was recorded.' };
     const found = given.find((a) => Number(a?.index) === index);
     if (!found || !Number.isFinite(Number(found.score))) throw new Error(`The AI did not score question ${index + 1}.`);
     return { index, score: clampInt(found.score, 0, 100, 0), feedback: String(found.feedback || '') };
   });
+  const scored = answers.filter((a) => a.score !== null);
   return {
-    score: answers.length ? Math.round(answers.reduce((sum, a) => sum + a.score, 0) / answers.length) : 0,
+    score: scored.length ? Math.round(scored.reduce((sum, a) => sum + a.score, 0) / scored.length) : lost.length ? null : 0,
     evaluation: {
       answers,
       summary: String(raw?.summary || ''),
@@ -107,4 +111,10 @@ function normalizeEvaluation(raw, questions, transcripts) {
   };
 }
 
-module.exports = { normalizeConfig, createToken, tokenId, isCurrentToken, EVENT_TYPES, summarizeIntegrity, normalizeEvaluation };
+// Questions with nothing to assess because the device failed, not the person.
+function lostAnswers(events, transcripts) {
+  return transcripts.flatMap((text, index) => (
+    !text && events.some((e) => e.question_index === index && ['camera_lost', 'mic_lost'].includes(e.type)) ? [index] : []));
+}
+
+module.exports = { lostAnswers, normalizeConfig, createToken, tokenId, isCurrentToken, EVENT_TYPES, summarizeIntegrity, normalizeEvaluation };

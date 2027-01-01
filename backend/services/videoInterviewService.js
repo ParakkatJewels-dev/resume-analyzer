@@ -16,7 +16,7 @@ const WhatsApp = require('./whatsappService');
 const ContactGuard = require('./contactGuard');
 const EmailService = require('./emailService');
 const { _appBaseUrl: appBaseUrl } = require('./leadIngestion');
-const { normalizeConfig, createToken, summarizeIntegrity } = require('../utils/interviewRules');
+const { normalizeConfig, createToken, summarizeIntegrity, lostAnswers } = require('../utils/interviewRules');
 
 const withTimeout = require('../utils/withTimeout');
 
@@ -162,7 +162,12 @@ async function evaluateInterview(row, { shouldStop = () => false } = {}) {
     transcripts[answer.question_index] = transcript || '';
   }
   if (shouldStop()) return 'paused';
-  return finish(await InterviewAi.evaluate(settings, job, row.questions, transcripts));
+  const lost = lostAnswers(events, transcripts);
+  const result = await InterviewAi.evaluate(settings, job, row.questions, transcripts, lost);
+  if (lost.length) {
+    result.last_error = `Question ${lost.map((i) => i + 1).join(', ')} could not be recorded because of a camera or microphone problem, so it is not counted in the score. Ask the candidate again before you decide.`;
+  }
+  return finish(result);
 }
 
 // `hardStopAt` turns a stuck provider call into an ordinary failed attempt before

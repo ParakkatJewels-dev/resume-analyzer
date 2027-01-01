@@ -140,3 +140,22 @@ test('a stuck provider call becomes a failed attempt and finally gives up', asyn
   await Interviews.handleEvaluation({ ...row, attempts: 4 }, { hardStopAt: Date.now() + 20 });
   assert.equal(updates.at(-1).status, 'failed');
 });
+
+test('a lost answer is explained to staff and kept away from the AI', async () => {
+  const AIService = require('../services/aiService');
+  mock.restoreAll();
+  const saved = [];
+  mock.method(Repo, 'update', async (_, patch) => { saved.push(patch); return patch; });
+  mock.method(require('../models/settingsRepo'), 'get', async () => ({}));
+  mock.method(require('../models/jobRepo'), 'findById', async () => ({ title: 'Synthetic', requiredSkills: [] }));
+  mock.method(Repo, 'listAnswers', async () => [{ question_index: 0, transcript: 'spoke', video_path: 'a' }, { question_index: 1, transcript: null, video_path: null }]);
+  mock.method(Repo, 'listEvents', async () => [{ type: 'mic_lost', question_index: 1, duration_ms: 0 }]);
+  mock.method(Ai, 'transcriptionTarget', () => ({}));
+  const ai = mock.method(AIService, 'completeJson', async () => ({ answers: [{ index: 0, score: 70 }], summary: 's' }));
+  await Interviews.handleEvaluation({ ...queued, status: 'submitted', questions: ['First one?', 'Second one?'] });
+  const done = saved.at(-1);
+  assert.deepEqual([done.status, done.score, done.evaluation.answers[1].score], ['completed', 70, null]);
+  assert.match(done.last_error, /Question 2 could not be recorded/);
+  assert.doesNotMatch(ai.mock.calls[0].arguments[1], /Second one/);
+  assert.doesNotMatch(JSON.stringify(done), /reject/i);
+});
