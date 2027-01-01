@@ -75,6 +75,17 @@ const InsightTile = ({ icon: Icon, label, value }) => (
   </div>
 );
 
+// Mirrors REASONS in backend/services/contactGuard.js.
+const HOLD_REASONS = {
+  no_name: 'The name is missing.',
+  no_phone: 'There is no usable phone number.',
+  shared_phone: 'This phone number is also on another record.',
+  shared_email: 'This email is also on another record.',
+  repeated_id: 'Another row in the sheet has the same ID but different details.',
+  repeat_account: 'The same portal account already applied to this job. It may be a repeat, or someone else using that account.',
+  unchecked: 'Its contact details could not be compared with other records.',
+};
+
 const CandidateDetails = () => {
   const { id } = useParams();
   const { user } = useAuth();
@@ -198,12 +209,26 @@ const CandidateDetails = () => {
       .catch((err) => console.error('Failed to load jobs', err));
   }, [canManage]);
 
+  const handleContactChecked = async () => {
+    if (!window.confirm('Have you checked whose record this is? It then follows the normal data retention rules. Nothing is merged, and a shared contact is still not messaged automatically.')) return;
+    try {
+      const res = await api.post(`/candidates/${id}/contact-checked`, { confirmed: true });
+      setCandidate((prev) => ({ ...prev, contactHold: null }));
+      flash('success', res.data.message);
+    } catch (err) {
+      flash('error', err.response?.data?.message || 'Could not save the check.');
+    }
+  };
+
   const handleReanalyze = async () => {
-    if (!window.confirm('Re-run AI analysis against the current job? This overwrites the existing scores.')) return;
+    const held = candidate.analysisStatus === 'needs_review';
+    if (!window.confirm(held
+      ? 'Have you opened this file and checked that it is this applicant’s résumé? It will then be analysed.'
+      : 'Re-run AI analysis against the current job? This overwrites the existing scores.')) return;
     setReanalyzing(true);
     setActionMsg({ type: '', text: '' });
     try {
-      const res = await api.post(`/candidates/${id}/reanalyze`);
+      const res = await api.post(`/candidates/${id}/reanalyze`, { confirmed: held });
       if (res.data.success) {
         // Re-queued: the candidate is now 'pending' and the poll effect will show
         // the "Analyzing…" progress and refresh the scores when the worker is done.
@@ -337,13 +362,13 @@ const CandidateDetails = () => {
     }
   };
 
-  // GDPR erasure — deletes the whole person: portal account + ALL their
-  // applications + all résumé files. Irreversible; not a Trash move.
+  // GDPR erasure — this application and others proven to be the same person's.
+  // Irreversible; not a Trash move.
   const handleDeletePerson = async () => {
     const email = candidate.email || '';
     if (
       !window.confirm(
-        `GDPR delete ${candidate.name} (${email})?\n\nThis permanently erases their portal account AND every application they have (across all jobs) AND all their résumé files. This is NOT recoverable and does not go to Trash.\n\nProceed?`
+        `GDPR delete ${candidate.name} (${email})?\n\nThis permanently deletes this application and its résumé, plus any others they sent from the same portal account under the same name. Records that only share the email are kept for you to check. This is NOT recoverable and does not go to Trash.\n\nProceed?`
       )
     )
       return;
@@ -557,10 +582,10 @@ const CandidateDetails = () => {
           <span>AI analysis could not be completed{candidate.analysisError ? `: ${candidate.analysisError}` : '.'} {canManage && 'You can retry with “Re-run AI Analysis”.'}</span>
         </div>
       )}
-      {candidate.analysisStatus === 'rejected' && (
+      {candidate.analysisStatus === 'needs_review' && (
         <div className="p-3 text-xs rounded-xl border bg-amber-500/10 border-amber-500/20 text-amber-700 dark:text-amber-400 flex items-start gap-2">
           <AlertTriangle size={14} className="mt-0.5 flex-shrink-0" />
-          <span><strong>Application rejected.</strong> {candidate.analysisError || 'The uploaded file was not a valid résumé/CV.'} No AI analysis was run. {canManage && 'If this is wrong, re-upload the correct file and re-run analysis.'}</span>
+          <span><strong>Needs your review.</strong> {candidate.analysisError || 'The uploaded file may not be a résumé/CV.'} No AI analysis was run, and the applicant has not been rejected. {canManage && 'Open the file to check it. “Re-run AI Analysis” analyses it anyway.'}</span>
         </div>
       )}
 
@@ -575,7 +600,21 @@ const CandidateDetails = () => {
         </div>
       )}
 
-      {/* Real duplicate: same email applied for THIS SAME role more than once. */}
+      {candidate.contactHold && (
+        <div className="p-3 text-xs rounded-xl border bg-amber-500/10 border-amber-500/20 text-amber-700 dark:text-amber-400 flex items-start gap-2">
+          <AlertCircle size={14} className="mt-0.5 flex-shrink-0" />
+          <div className="space-y-2">
+            <p className="font-semibold">Check whose record this is. {HOLD_REASONS[candidate.contactHold] || HOLD_REASONS.unchecked}</p>
+            {canManage && (
+              <button type="button" onClick={handleContactChecked} className="underline hover:no-underline font-medium cursor-pointer">
+                I’ve checked this record
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* The same email is on another application for THIS SAME role. */}
       {candidate.duplicates?.some((d) => d.sameJob) && (
         <div className="p-3 text-xs rounded-xl border bg-amber-500/10 border-amber-500/20 text-amber-700 dark:text-amber-400 flex items-start gap-2">
           <AlertCircle size={14} className="mt-0.5 flex-shrink-0" />
@@ -594,13 +633,13 @@ const CandidateDetails = () => {
         </div>
       )}
 
-      {/* Informational: the same person also applied for OTHER open roles. */}
+      {/* Informational: this email is also on applications for OTHER roles. */}
       {candidate.duplicates?.some((d) => !d.sameJob) && (
         <div className="p-3 text-xs rounded-xl border bg-brand-500/10 border-brand-500/20 text-brand-700 dark:text-brand-400 flex items-start gap-2">
           <ArrowRightLeft size={14} className="mt-0.5 flex-shrink-0" />
           <div className="space-y-1">
             <p className="font-semibold">
-              Also applied for {candidate.duplicates.filter((d) => !d.sameJob).length} other role{candidate.duplicates.filter((d) => !d.sameJob).length > 1 ? 's' : ''}:
+              This email is also on applications for {candidate.duplicates.filter((d) => !d.sameJob).length} other role{candidate.duplicates.filter((d) => !d.sameJob).length > 1 ? 's' : ''}:
             </p>
             <div className="flex flex-wrap gap-2">
               {candidate.duplicates.filter((d) => !d.sameJob).map((d) => (

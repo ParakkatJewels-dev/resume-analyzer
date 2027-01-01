@@ -25,6 +25,10 @@ Set the following values in the **API project's Production environment**. Keep s
 
 The **frontend project's Production environment** uses `VITE_API_URL=https://resume-analyzer-api-tau.vercel.app`. Supply only the origin. The frontend appends `/api`. Vite embeds this public value during the build, so a change requires a frontend redeploy. Keep all backend secrets out of `VITE_*`, client code, build output, Git and logs.
 
+Optional: `AI_DAILY_REQUEST_LIMIT` caps all AI requests in a UTC day (default 500; 0 or an invalid value stops AI, and CVs wait for review).
+
+**Run `npm run db:migrate` before deploying the API.** The new code saves applications with columns the old schema lacks. To roll back, redeploy the old code first and leave the schema in place: it only adds to it. Turn data retention off before that, because the old code ignores holds.
+
 Changes to API environment variables require a new API deployment. CLI-only `DATABASE_URL` and `ADMIN_*` are for migrations and initial provisioning. Keep those in the provisioning environment. [Vercel request-body limits](https://vercel.com/docs/functions/limitations#request-body-size)
 
 ## Deploy and verify the API
@@ -43,7 +47,7 @@ On Vercel, background work runs as **Vercel Cron** calls into the API, not as an
 | `leads` | every 5 minutes | Polls mapped Meta lead forms. Skipped until Meta is configured in Settings. |
 | `sheets` | every 2 minutes | Reads linked Google Sheets, longest-waiting first, for up to about 200 seconds. Skipped until a Google key is saved. |
 | `interviews` | every 2 minutes | Sends interview invites, scores finished interviews, expires old links and deletes orphaned recordings. |
-| `retention` | every 6 hours | Applies the retention window and empties Trash older than 30 days. |
+| `retention` | every 6 hours | Applies the retention window and empties Trash older than 30 days. Keeps anything still waiting for a person to check. |
 
 Each call does one pass and exits, so nothing is billed between runs. A new résumé is analysed within about two minutes. The routes refuse every call without `Authorization: Bearer $CRON_SECRET`. Vercel adds that header itself, so set `CRON_SECRET` (a random value of 16 or more characters) in the API project's Production environment before deploying. Do **not** add a `daemons` block back to `vercel.json`. Vercel builds a container image for it on every deploy, and a scaled instance bills around the clock.
 
@@ -80,7 +84,8 @@ npm run seed:admin
 
 ### Upgrading for Google Sheets and video interviews
 
-1. Back up the database, then run `npm run db:migrate` **before** deploying this code. It adds columns and tables, and creates the private `interview-videos` bucket (25 MB per file). It can be run again safely.
+1. Check that the live `JWT_SECRET` is random and at least 32 characters; the API now refuses to start otherwise.
+1. Back up the database, then run `npm run db:migrate` **before** deploying this code. It adds columns and tables, and creates the private `interview-videos` bucket (25 MB per file). Deleting a person, signed-in applications and every lead import or message fail without it. It can be run again safely.
 2. Check that the Supabase project's global upload limit is at least 25 MB.
 3. Deploy the API and the frontend. The `sheets` and `interviews` schedules in `backend/vercel.json` start with the API deployment and use the existing `CRON_SECRET`. Then follow sections 6 and 7 of [WhatsApp setup](WHATSAPP_SETUP.md). Nothing is sent until a sheet is linked, a job's automatic invites are switched on, or someone sends an invite.
 4. Optional: `INTERVIEW_CONCURRENCY` on the API project sets how many interviews each run scores at once (default 2). Runs can overlap, so the real total can be up to three times that.

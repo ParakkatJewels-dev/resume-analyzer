@@ -58,7 +58,7 @@ test('bulk requests page durably and redelivery skips completed sends', async (t
   t.after(() => { queueModule.exports = originalExports; });
 
   const leads = Array.from({ length: 9 }, (_, i) => ({
-    id: String(i), job_id: 'job', created_at: '2024-01-01T00:00:00Z', phone: String(i),
+    id: String(i), job_id: 'job', created_at: '2024-01-01T00:00:00Z', name: 'Test', phone: `+91000000000${i}`,
     resume_upload_token: 'synthetic', resume_requested_at: i === 1 ? '2025-01-01T00:00:00Z' : null,
   }));
   t.mock.method(CandidateRepo, 'listBulkRequestPage', async (batch, limit, withCount) => {
@@ -66,6 +66,7 @@ test('bulk requests page durably and redelivery skips completed sends', async (t
     const first = batch.cursor ? Number(batch.cursor.id) + 1 : 0;
     return { leads: leads.slice(first, first + limit), count: withCount ? leads.length : null };
   });
+  t.mock.method(CandidateRepo, 'listByContact', async () => []);
   t.mock.method(CandidateRepo, 'markResumeRequested', async (id) => {
     leads[Number(id)].resume_requested_at = new Date().toISOString();
   });

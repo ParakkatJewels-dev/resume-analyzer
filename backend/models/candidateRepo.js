@@ -14,6 +14,17 @@ const sanitizeProjects = (projects) =>
 // different size skip the pgvector fast-path (fall back to JS cosine).
 const EMBEDDING_DIM = 1024;
 
+// A file held for a person to check. The database only allows the word 'rejected'
+// for it, which reads like a hiring decision, so that word never leaves this
+// module: every screen, count and export sees 'needs_review'.
+const HELD = 'rejected';
+const NEEDS_REVIEW = `analysis_status.eq.${HELD},contact_hold.not.is.null`;
+const analysisStatusOf = (row) => (row.analysis_status === HELD ? 'needs_review' : row.analysis_status || 'completed');
+
+// For .ilike(): match this exact address in any case. Unescaped, the '_' in
+// a_b@… is a wildcard that also matches axb@…, which is someone else.
+const exactly = (email) => String(email).replace(/[\\%_]/g, '\\$&');
+
 const toApi = (row) =>
   row && {
     _id: row.id,
@@ -37,10 +48,12 @@ const toApi = (row) =>
     currentLocation: row.current_location || '',
     salaryExpectation: row.salary_expectation || '',
     screeningAnswers: row.screening_answers || [],
-    analysisStatus: row.analysis_status || 'completed',
+    analysisStatus: analysisStatusOf(row),
     analysisError: row.analysis_error || '',
     quizResult: row.quiz_result && typeof row.quiz_result === 'object' ? row.quiz_result : {},
     consentAt: row.consent_at || null,
+    contactHold: row.contact_hold || null,
+    contactCheckedAt: row.contact_checked_at || null,
     withdrawnAt: row.withdrawn_at || null,
     leadMetaId: row.lead_meta_id || null,
     resumeRequestedAt: row.resume_requested_at || null,
@@ -51,6 +64,9 @@ const toApi = (row) =>
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+
+// analysis_error marker: a recruiter checked a flagged file and wants it analysed.
+const REVIEWED = 'Checked by a recruiter';
 
 const toRow = (data = {}) => {
   const row = {};
@@ -81,6 +97,8 @@ const toRow = (data = {}) => {
   if (data.quizResult !== undefined) row.quiz_result = data.quizResult || {};
   if (data.consentAt !== undefined) row.consent_at = data.consentAt;
   if (data.applicantId !== undefined) row.applicant_id = data.applicantId;
+  if (data.applicantLinkedAt !== undefined) row.applicant_linked_at = data.applicantLinkedAt;
+  if (data.contactHold !== undefined) row.contact_hold = data.contactHold || null;
   if (data.jobId !== undefined) row.job_id = data.jobId;
   if (data.aiAnalysis !== undefined) row.ai_analysis = data.aiAnalysis || {};
   // Meta Lead Ads ingestion fields.
@@ -131,6 +149,26 @@ async function fetchAllRows(build) {
     if (batch.length < PG_PAGE) break;
   }
   return out;
+}
+
+// For checks where a missing row would mean a wrong answer ("nobody else has this
+// number"). A short page proves nothing, because the server may cap it, so this
+// reads on from the last id until a page comes back empty. Throws if it can't.
+// `build` must order by id, ascending.
+async function fetchComplete(build) {
+  const out = [];
+  let last = null;
+  for (;;) {
+    const q = build().limit(PG_PAGE);
+    const { data, error } = await (last === null ? q : q.gt('id', last));
+    if (error) throw error;
+    if (!Array.isArray(data)) throw new Error('The database returned no list');
+    if (!data.length) return out;
+    const next = data[data.length - 1].id;
+    if (next === last || out.length > 2000000) throw new Error('The list could not be read to the end');
+    out.push(...data);
+    last = next;
+  }
 }
 
 const CandidateRepo = {
@@ -264,6 +302,30 @@ const CandidateRepo = {
     const rows = (data || []).map((r) => toApi(r.candidate));
     const mapped = await this.hydrateRows(rows);
     return { rows: mapped, total, page: p, pageSize: limit };
+  },
+
+  // Files and unclear contacts held for a person to check. Files have no score, so score and verdict
+  // filters would hide them; this lists them on their own, longest wait first.
+  async listNeedsReview({ jobId, status, search, page = 1, pageSize = 25 } = {}) {
+    const limit = Math.min(Math.max(parseInt(pageSize, 10) || 25, 1), 500);
+    const p = Math.max(parseInt(page, 10) || 1, 1);
+    let q = getClient().from(TABLE).select('*', { count: 'exact' }).is('deleted_at', null).or(NEEDS_REVIEW);
+    if (jobId) q = q.eq('job_id', jobId);
+    if (status) q = q.eq('status', status);
+    const s = String(search || '').replace(/[,()%*:]/g, ' ').trim();
+    if (s) q = q.or(`name.ilike.%${s}%,email.ilike.%${s}%,phone.ilike.%${s}%`);
+    const { data, count, error } = await q
+      .order('created_at', { ascending: true }).order('id', { ascending: true }).range((p - 1) * limit, p * limit - 1);
+    if (error) throw error;
+    return { rows: await this.hydrateRows((data || []).map(toApi)), total: count || 0, page: p, pageSize: limit };
+  },
+
+  async countNeedsReview(jobId) {
+    let q = getClient().from(TABLE).select('id', { count: 'exact', head: true }).is('deleted_at', null).or(NEEDS_REVIEW);
+    if (jobId) q = q.eq('job_id', jobId);
+    const { count, error } = await q;
+    if (error) throw error;
+    return count || 0;
   },
 
   // Enrich a set of (toApi'd) candidate rows with the populated job object and
@@ -422,7 +484,19 @@ const CandidateRepo = {
   // Async by design — the request returns instantly and the worker re-processes
   // (résumé or manual entry), so the UI can show progress instead of blocking on
   // a slow AI call. Returns the updated (populated) candidate.
-  async requeueForAnalysis(id) {
+  // `reviewed` marks a held file that a recruiter opened and chose to analyse
+  // anyway; the worker then skips those checks. It applies only while the file is
+  // still held: returns null if that changed.
+  async requeueForAnalysis(id, { reviewed = false } = {}) {
+    if (reviewed) {
+      const { data, error } = await getClient()
+        .from(TABLE)
+        .update({ analysis_status: 'pending', analysis_error: REVIEWED, updated_at: new Date().toISOString() })
+        .eq('id', id).eq('analysis_status', HELD).is('deleted_at', null)
+        .select('id');
+      if (error) throw error;
+      return data.length ? this.findByIdApi(id) : null;
+    }
     const { error } = await getClient()
       .from(TABLE)
       .update({ analysis_status: 'pending', analysis_error: null, updated_at: new Date().toISOString() })
@@ -445,18 +519,15 @@ const CandidateRepo = {
     return true;
   },
 
-  // Reject an upload that is NOT a résumé/CV (e.g. an ID card) — no AI is spent.
-  // The reason is applicant-safe (surfaced in the portal). For an applicant's own
-  // application (source 'Application') the pipeline status is also set to
-  // 'Rejected' so it leaves the active list; recruiter uploads keep their status
-  // and just show the rejected-analysis reason so the recruiter can re-upload.
-  async rejectAsNonResume(id, reason, { rejectApplication = false } = {}) {
+  // Hold a file that may not be a résumé/CV for a person to check — no AI is
+  // spent. Never touches the pipeline status: only a recruiter rejects anyone.
+  // (Stored as analysis_status 'rejected', the value the database allows.)
+  async flagForReview(id, reason) {
     const patch = {
-      analysis_status: 'rejected',
-      analysis_error: String(reason || 'The uploaded file is not a valid résumé/CV.'),
+      analysis_status: HELD,
+      analysis_error: String(reason || 'The uploaded file may not be a résumé/CV.'),
       updated_at: new Date().toISOString(),
     };
-    if (rejectApplication) patch.status = 'Rejected';
     const { error } = await getClient().from(TABLE).update(patch).eq('id', id).is('deleted_at', null);
     if (error) throw error;
     return true;
@@ -525,6 +596,23 @@ const CandidateRepo = {
     const jobs = await jobLookup([c.jobId], ['title', 'department']);
     c.jobId = jobs[String(c.jobId)] || c.jobId;
     return c;
+  },
+
+  // Hold (or, with null, release) a record nobody has checked yet.
+  async setContactHold(id, reason, notes) {
+    const { error } = await getClient().from(TABLE)
+      .update({ contact_hold: reason || null, ...(notes ? { notes } : {}) })
+      .eq('id', id).is('contact_checked_at', null);
+    if (error) throw error;
+  },
+
+  // A recruiter says they have checked whose record this is. Returns false when
+  // it no longer exists.
+  async markContactChecked(id) {
+    const { data, error } = await getClient().from(TABLE)
+      .update({ contact_hold: null, contact_checked_at: new Date().toISOString() }).eq('id', id).select('id');
+    if (error) throw error;
+    return data.length > 0;
   },
 
   async setNotes(id, notes) {
@@ -604,7 +692,7 @@ const CandidateRepo = {
       .from(TABLE)
       .select('id, name, email, job_id, status, created_at')
       .is('deleted_at', null)
-      .ilike('email', email);
+      .ilike('email', exactly(email));
     if (excludeId) q = q.neq('id', excludeId);
     const { data, error } = await q;
     if (error) throw error;
@@ -766,6 +854,7 @@ const CandidateRepo = {
       else if (leadStatus === 'awaiting') q = q.is('resume_url', null).not('resume_requested_at', 'is', null);
       else if (leadStatus === 'analyzing') q = q.not('resume_url', 'is', null).in('analysis_status', ['pending', 'processing']);
       else if (leadStatus === 'failed') q = q.not('resume_url', 'is', null).eq('analysis_status', 'failed');
+      else if (leadStatus === 'needs_review') q = q.not('resume_url', 'is', null).eq('analysis_status', HELD);
       else if (leadStatus === 'analyzed') q = q.not('resume_url', 'is', null).eq('analysis_status', 'completed');
       // Strip PostgREST filter metacharacters before interpolating into .or().
       const s = String(search || '').replace(/[,()%*:]/g, ' ').trim();
@@ -788,7 +877,7 @@ const CandidateRepo = {
       const ai = r.ai_analysis && typeof r.ai_analysis === 'object' ? r.ai_analysis : {};
       return {
         _id: r.id, name: r.name, email: r.email, phone: r.phone || '', source: r.source,
-        hasResume: !!r.resume_url, analysisStatus: r.analysis_status || 'completed',
+        hasResume: !!r.resume_url, analysisStatus: analysisStatusOf(r),
         overallScore: ai.overallScore ?? null, verdict: ai.verdict || ai.recommendation || '',
         resumeRequestedAt: r.resume_requested_at || null, resumeSubmittedAt: r.resume_submitted_at || null,
         job: jobs[String(r.job_id)] || null, createdAt: r.created_at,
@@ -806,35 +895,55 @@ const CandidateRepo = {
       return q;
     };
     const run = async (q) => { const { count, error } = await q; if (error) throw error; return count || 0; };
-    const [total, received, awaiting, noRequest, analyzed] = await Promise.all([
+    const [total, received, awaiting, noRequest, analyzed, needsReview] = await Promise.all([
       run(base()),
       run(base().not('resume_url', 'is', null)),
       run(base().is('resume_url', null).not('resume_requested_at', 'is', null)),
       run(base().is('resume_url', null).is('resume_requested_at', null)),
       run(base().not('resume_url', 'is', null).eq('analysis_status', 'completed')),
+      run(base().not('resume_url', 'is', null).eq('analysis_status', HELD)),
     ]);
-    return { total, received, awaiting, noRequest, analyzed };
+    return { total, received, awaiting, noRequest, analyzed, needsReview };
   },
 
   // Minimal fields needed to (re)send a lead's résumé-request over WhatsApp.
   async findLeadForResend(id) {
     const { data, error } = await getClient()
       .from(TABLE)
-      .select('id, name, phone, job_id, resume_url, resume_upload_token, source')
+      .select('id, name, email, phone, job_id, resume_url, resume_upload_token, source')
       .eq('id', id)
       .is('deleted_at', null)
       .maybeSingle();
     if (error) throw error;
     if (!data) return null;
     return {
-      _id: data.id, name: data.name, phone: data.phone || '', jobId: data.job_id,
+      _id: data.id, name: data.name, email: data.email || '', phone: data.phone || '', jobId: data.job_id,
       resumeUrl: data.resume_url, resumeUploadToken: data.resume_upload_token, source: data.source,
     };
   },
 
-  // Has this email already applied to this job? Used to block duplicate public
-  // applications to the same role.
-  // Existing email/phone/job pairs across the given jobs — used to dedup a bulk
+  // Records holding any of these phone numbers (last ten digits, however they were
+  // typed) or emails. Used only to spot a shared contact, never to link people.
+  async listByContact({ phoneKeys = [], emails = [] }) {
+    const { data, error } = await getClient().rpc('contact_matches', { p_phones: phoneKeys, p_emails: emails });
+    if (error) throw error;
+    if (!Array.isArray(data)) throw new Error('The contact check returned no list');
+    return data.map((r) => ({ _id: r.id, name: r.name, email: r.email || '', phone: r.phone || '', applicantId: r.applicant_id || null, applicantLinkedAt: r.applicant_linked_at || null, contactHold: r.contact_hold || null }));
+  },
+
+  // Which of these Meta lead IDs are already stored, trashed records included.
+  async knownLeadMetaIds(ids) {
+    const known = new Set();
+    for (let i = 0; i < ids.length; i += 50) { // sheet IDs are long, and the list travels in the URL
+      const { data, count, error } = await getClient().from(TABLE).select('lead_meta_id', { count: 'exact' }).in('lead_meta_id', ids.slice(i, i + 50));
+      if (error) throw error;
+      if (!Array.isArray(data) || data.length !== count) throw new Error('The list of stored leads was incomplete');
+      data.forEach((r) => known.add(r.lead_meta_id));
+    }
+    return known;
+  },
+
+  // Existing name/email/phone per job across the given jobs — used to dedup a bulk
   // lead import in ONE query (instead of a query per row), keyed per job.
   async listIdentitiesForJobs(jobIds) {
     const ids = [...new Set((jobIds || []).filter(Boolean).map(String))];
@@ -842,7 +951,7 @@ const CandidateRepo = {
     return fetchAllRows(() =>
       getClient()
         .from(TABLE)
-        .select('email, phone, job_id')
+        .select('name, email, phone, job_id')
         .in('job_id', ids)
         .is('deleted_at', null)
         .order('id', { ascending: true })
@@ -854,7 +963,7 @@ const CandidateRepo = {
   async listBulkRequestPage({ jobId, startedAt, cursor }, limit, includeCount = false) {
     let q = getClient()
       .from(TABLE)
-      .select('id, name, phone, job_id, resume_upload_token, resume_requested_at, created_at',
+      .select('id, name, email, phone, job_id, resume_upload_token, resume_requested_at, created_at',
         includeCount ? { count: 'exact' } : {})
       .is('resume_url', null)
       .is('deleted_at', null)
@@ -872,49 +981,27 @@ const CandidateRepo = {
     return { leads: data || [], count };
   },
 
-  async existsForJobEmail(jobId, email) {
-    const e = String(email || '').toLowerCase();
-    if (!jobId || !e) return false;
-    const { data, error } = await getClient()
-      .from(TABLE)
-      .select('id')
-      .eq('job_id', jobId)
-      .is('deleted_at', null)
-      .ilike('email', e)
-      .limit(1);
+  // Other applications to this job linked to this account.
+  async countAccountApplications(jobId, applicantId, exceptId) {
+    const { count, error } = await getClient().from(TABLE).select('id', { count: 'exact', head: true })
+      .eq('job_id', jobId).eq('applicant_id', applicantId).neq('id', exceptId).is('deleted_at', null);
     if (error) throw error;
-    return (data || []).length > 0;
+    if (!Number.isInteger(count)) throw new Error('The account\'s applications could not be counted');
+    return count;
   },
 
-  // Duplicate check for a SIGNED-IN applicant: has this ACCOUNT already applied
-  // to this job? Used instead of the email check so a stranger who submits an
-  // anonymous application using someone else's address cannot occupy that
-  // person's slot and lock the real owner out of the role (denial-of-application).
-  async existsForJobApplicant(jobId, applicantId) {
-    if (!jobId || !applicantId) return false;
-    const { data, error } = await getClient()
-      .from(TABLE)
-      .select('id')
-      .eq('job_id', jobId)
-      .eq('applicant_id', applicantId)
-      .is('deleted_at', null)
-      .limit(1);
+  // The caller's number today for `bucket`; above `max` means the day is full.
+  // Counted and checked in one database step (see take_daily_slot).
+  async takeDailySlot(bucket, max) {
+    const { data, error } = await getClient().rpc('take_daily_slot', { p_bucket: bucket, p_max: max });
     if (error) throw error;
-    return (data || []).length > 0;
+    if (!Number.isInteger(data) || data < 1) throw new Error('The daily count returned no number');
+    return data;
   },
 
-  // Count applications created by an email since `sinceIso` (rolling-window cap on
-  // public submissions, to bound AI-analysis cost from one email fanning roles).
-  async countRecentByEmail(email, sinceIso) {
-    const e = String(email || '').trim().toLowerCase();
-    if (!e) return 0;
-    const { count, error } = await getClient()
-      .from(TABLE)
-      .select('id', { count: 'exact', head: true })
-      .ilike('email', e)
-      .gte('created_at', sinceIso);
+  async clearOldDailyCounts(beforeDay) {
+    const { error } = await getClient().from('daily_usage').delete().lt('day', beforeDay);
     if (error) throw error;
-    return count || 0;
   },
 
   // Soft delete → moves to Trash (recoverable). The résumé file is KEPT so a
@@ -971,43 +1058,57 @@ const CandidateRepo = {
     return data ? { _id: data.id, resumeUrl: data.resume_url } : null;
   },
 
-  // GDPR "delete this person": hard-delete EVERY application for an email
-  // (trashed or not). Returns removed rows' résumé URLs for storage cleanup.
-  async hardDeleteAllForEmail(email) {
-    const e = String(email || '').toLowerCase();
-    if (!e) return [];
-    const { data, error } = await getClient()
-      .from(TABLE)
-      .delete()
-      .ilike('email', e)
-      .select('id, resume_url');
+  // Records that might belong to someone being erased: the same address, or the
+  // same portal account, trashed ones included. Only a starting point: see
+  // services/personErasure.js for which of them may be deleted.
+  async listErasureCandidates({ candidateId, email, applicantId }) {
+    const fields = 'id, name, email, resume_url, applicant_id, applicant_linked_at';
+    const e = String(email || '').trim().toLowerCase();
+    const found = new Map();
+    const keep = (rows) => rows.forEach((r) => found.set(r.id, {
+      _id: r.id, name: r.name, resumeUrl: r.resume_url || null, applicantId: r.applicant_id || null, applicantLinkedAt: r.applicant_linked_at || null,
+    }));
+    if (candidateId) keep(await fetchComplete(() => getClient().from(TABLE).select(fields).eq('id', candidateId).order('id', { ascending: true })));
+    if (e) keep(await fetchComplete(() => getClient().from(TABLE).select(fields).ilike('email', exactly(e)).order('id', { ascending: true })));
+    if (applicantId) keep(await fetchComplete(() => getClient().from(TABLE).select(fields).eq('applicant_id', applicantId).order('id', { ascending: true })));
+    return [...found.values()];
+  },
+
+  // Hard-delete exactly these records. Returns their résumé URLs for cleanup.
+  async hardDeleteByIds(ids) {
+    if (!ids.length) return [];
+    const { data, error } = await getClient().from(TABLE).delete().in('id', ids).select('id, resume_url');
     if (error) throw error;
     return (data || []).map((r) => ({ _id: r.id, resumeUrl: r.resume_url }));
   },
 
-  // Periodic sweep: permanently purge candidates trashed longer than `days`.
-  async purgeTrashedOlderThan(days) {
-    if (!days || days <= 0) return [];
-    const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
-    const { data, error } = await getClient()
-      .from(TABLE)
-      .delete()
-      .lt('deleted_at', cutoff)
-      .select('id, resume_url');
-    if (error) throw error;
-    return (data || []).map((r) => ({ _id: r.id, resumeUrl: r.resume_url }));
-  },
-
-  // Count non-trashed applications per (lowercased) email — used to show how
-  // many roles each portal account has applied to.
-  async applicationCountsByEmail() {
-    const { data, error } = await getClient().from(TABLE).select('email').is('deleted_at', null);
-    if (error) throw error;
-    const counts = {};
-    (data || []).forEach((r) => {
-      const e = String(r.email || '').toLowerCase();
-      if (e) counts[e] = (counts[e] || 0) + 1;
+  // Records past an automatic deletion date: created before one date (hired people
+  // are always kept), or trashed before another. See services/retention.js.
+  async listPastRetention({ createdBefore, trashedBefore }) {
+    const rows = await fetchComplete(() => {
+      const q = getClient().from(TABLE).select('id, name, email, phone, source, analysis_status, contact_hold, contact_checked_at');
+      return (createdBefore ? q.lt('created_at', createdBefore).neq('status', 'Hired') : q.lt('deleted_at', trashedBefore)).order('id', { ascending: true });
     });
+    return rows.map((r) => ({
+      _id: r.id, name: r.name, email: r.email || '', phone: r.phone || '', source: r.source,
+      fileHeld: r.analysis_status === HELD, contactHold: r.contact_hold || null, contactCheckedAt: r.contact_checked_at || null,
+    }));
+  },
+
+  // Delete these, except any that were held, hired or restored since being listed.
+  async purge(ids, { createdBefore, trashedBefore }) {
+    const q = getClient().from(TABLE).delete().in('id', ids).neq('analysis_status', HELD).is('contact_hold', null);
+    const { data, error } = await (createdBefore ? q.lt('created_at', createdBefore).neq('status', 'Hired') : q.lt('deleted_at', trashedBefore)).select('id, resume_url');
+    if (error) throw error;
+    return data.map((r) => ({ _id: r.id, resumeUrl: r.resume_url }));
+  },
+
+  // Count non-trashed applications per portal account.
+  async applicationCountsByAccount() {
+    const rows = await fetchAllRows(() => getClient().from(TABLE).select('id, applicant_id')
+      .is('deleted_at', null).not('applicant_id', 'is', null).order('id', { ascending: true }));
+    const counts = {};
+    rows.forEach((r) => { counts[r.applicant_id] = (counts[r.applicant_id] || 0) + 1; });
     return counts;
   },
 
@@ -1071,7 +1172,7 @@ const CandidateRepo = {
       screeningVerdict: r.ai_analysis?.screeningVerdict || null,
       seniorityLevel: r.ai_analysis?.seniorityLevel || null,
       quizScore: (r.quiz_result && typeof r.quiz_result.score === 'number') ? r.quiz_result.score : null,
-      analysisStatus: r.analysis_status || 'completed',
+      analysisStatus: analysisStatusOf(r),
       createdAt: r.created_at,
       updatedAt: r.updated_at,
     }));
@@ -1162,22 +1263,8 @@ const CandidateRepo = {
     if (error) throw error;
     return (data || []).map(toApi);
   },
-
-  // GDPR retention: delete candidates older than `days` (by created_at), EXCEPT
-  // those marked 'Hired' (employees). Returns the removed rows' résumé URLs so
-  // the caller can also delete the stored files.
-  async purgeOlderThan(days) {
-    if (!days || days <= 0) return [];
-    const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
-    const { data, error } = await getClient()
-      .from(TABLE)
-      .delete()
-      .lt('created_at', cutoff)
-      .neq('status', 'Hired')
-      .select('id, resume_url');
-    if (error) throw error;
-    return (data || []).map((r) => ({ _id: r.id, resumeUrl: r.resume_url }));
-  },
 };
 
 module.exports = CandidateRepo;
+module.exports.REVIEWED = REVIEWED;
+module.exports.HELD = HELD;

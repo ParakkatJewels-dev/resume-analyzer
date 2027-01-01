@@ -23,6 +23,7 @@ const {
   reanalyzeCandidate,
   getResumeSignedUrl,
   getLeads,
+  markContactChecked,
   resendResumeRequest,
   sendLeadRequests,
   getPipelineCounts,
@@ -79,6 +80,7 @@ router.get('/:id/resume-url', protect, getResumeSignedUrl);
 
 // Move to a different job / re-run AI analysis
 router.put('/:id/job', protect, authorize('Admin', 'Recruiter'), moveCandidateJob);
+router.post('/:id/contact-checked', protect, authorize('Admin', 'Recruiter'), markContactChecked);
 router.post('/:id/reanalyze', protect, authorize('Admin', 'Recruiter'), reanalyzeCandidate);
 
 // (Re)send the WhatsApp résumé request for a lead awaiting a résumé.

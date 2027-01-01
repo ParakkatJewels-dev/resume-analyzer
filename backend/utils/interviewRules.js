@@ -1,6 +1,7 @@
 // Pure rules for AI video interviews: config limits, link tokens, integrity
 // summary and scoring. No I/O, so all of it is unit-tested directly.
 const crypto = require('crypto');
+const { signingSecret } = require('./signingSecret');
 
 const clampInt = (value, min, max, fallback) => {
   const n = parseInt(value, 10);
@@ -28,7 +29,7 @@ function normalizeConfig(raw) {
 // exposes no working links, and the current link can be rebuilt for a retry or for
 // a recruiter to copy. Raising the version replaces the link.
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
-const sign = (id, version) => crypto.createHmac('sha256', String(process.env.JWT_SECRET || ''))
+const sign = (id, version) => crypto.createHmac('sha256', signingSecret())
   .update(`video-interview:${id}:${version}`).digest('base64url').slice(0, 32);
 
 const createToken = (id, version) => `${id}.${sign(id, version)}`;
@@ -40,7 +41,6 @@ function tokenId(token) {
 }
 
 function isCurrentToken(token, id, version) {
-  if (!process.env.JWT_SECRET) return false;
   const a = Buffer.from(createToken(id, version));
   const b = Buffer.from(String(token || ''));
   return a.length === b.length && crypto.timingSafeEqual(a, b);

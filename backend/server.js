@@ -3,6 +3,7 @@ const cors = require('cors');
 const helmet = require('helmet');
 const path = require('path');
 const dotenv = require('dotenv');
+const { weakness } = require('./utils/signingSecret');
 
 // Load environment variables
 dotenv.config();
@@ -11,17 +12,11 @@ dotenv.config();
 // story (and SETTINGS_ENC_KEY falls back to this same value to encrypt provider
 // credentials), so a blank/default/short secret is a critical misconfiguration —
 // refuse to boot rather than run forgeable sessions. Skipped under NODE_ENV=test.
-const PLACEHOLDER_SECRETS = new Set([
-  'change-me-to-a-long-random-string',
-  'your-secret-key',
-  'secret',
-  'changeme',
-]);
 if (process.env.NODE_ENV !== 'test') {
-  const s = process.env.JWT_SECRET || '';
-  if (!s || s.length < 32 || PLACEHOLDER_SECRETS.has(s)) {
+  const problem = weakness(process.env.JWT_SECRET);
+  if (problem) {
     console.error(
-      'FATAL: JWT_SECRET is missing, too short (<32 chars), or a known placeholder. ' +
+      `FATAL: JWT_SECRET ${problem}. ` +
       'Set a long random value (e.g. `openssl rand -base64 48`) before starting.'
     );
     process.exit(1);

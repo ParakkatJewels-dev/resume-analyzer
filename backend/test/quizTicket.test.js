@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 
-process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-secret-at-least-32-characters-long!!';
+process.env.JWT_SECRET = 'unit-only-7Qm2Vx9Lr4Tz8Kb1Nc6Wd3Hf5Jg0';
 const { issueQuizTicket, readQuizTicket, MAX_TICKET_AGE_SECONDS } = require('../utils/quizTicket');
 
 const JOB = 'job-abc-123';

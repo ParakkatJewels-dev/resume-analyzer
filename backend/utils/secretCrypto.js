@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const { weakness } = require('./signingSecret');
 
 // Transparent encryption-at-rest for sensitive settings values (AI / Meta /
 // WhatsApp tokens). AES-256-GCM. Stored values are prefixed so we can tell
@@ -36,7 +37,10 @@ const isEncrypted = (v) => typeof v === 'string' && v.startsWith(PREFIX);
 function encrypt(plain) {
   if (!plain) return plain || ''; // empty stays empty
   const keys = getKeys();
-  if (!keys.length) return plain; // no secret configured (shouldn't happen; JWT_SECRET is required)
+  // Never store a provider key in the clear or under a guessable key. Reading
+  // values saved earlier still works, so the key can be replaced safely.
+  const problem = weakness(process.env.SETTINGS_ENC_KEY || process.env.JWT_SECRET);
+  if (problem) throw new Error(`The settings encryption key ${problem}.`);
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', keys[0], iv); // active key
   const enc = Buffer.concat([cipher.update(String(plain), 'utf8'), cipher.final()]);

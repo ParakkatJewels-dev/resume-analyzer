@@ -20,10 +20,11 @@
 // persisted per-attempt record, which is a bigger change than this warrants.
 
 const crypto = require('crypto');
+const { signingSecret } = require('./signingSecret');
 
 // Signed with JWT_SECRET (already required to be >=32 chars at boot) under a
 // distinct label, so a quiz ticket can never be confused with a session token.
-const secret = () => `quiz-ticket:${process.env.JWT_SECRET || ''}`;
+const secret = () => `quiz-ticket:${signingSecret()}`;
 
 // Tickets older than this are not trusted — an applicant who leaves the tab open
 // for a day and returns should get a fresh one rather than a nonsense elapsed.

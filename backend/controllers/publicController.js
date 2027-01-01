@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const JobRepo = require('../models/jobRepo');
 const CandidateRepo = require('../models/candidateRepo');
 const SettingsRepo = require('../models/settingsRepo');
@@ -9,6 +10,9 @@ const { issueQuizTicket, readQuizTicket } = require('../utils/quizTicket');
 const CandidateMatcher = require('../services/candidateMatcher');
 const WhatsApp = require('../services/whatsappService');
 const WhatsAppInbound = require('../services/whatsappInbound');
+const ContactGuard = require('../services/contactGuard');
+const ResumeFiles = require('../services/resumeFiles');
+const submissionKey = require('../utils/submissionKey');
 const { waitUntil } = require('@vercel/functions');
 
 const resolveAiConfig = async () => {
@@ -26,10 +30,24 @@ const isEmail = (s) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(s || ''));
 // or amplify AI token cost with megabytes of junk (bodies are already ≤1MB, but
 // per-field caps keep individual columns bounded).
 const clip = (v, n) => String(v == null ? '' : v).slice(0, n);
-// How many applications one email may submit per rolling day. The same-email/
-// same-job dedup blocks true duplicates; this bounds an attacker fanning a single
-// email across many roles to trigger repeated (paid) AI analyses.
-const MAX_APPLICATIONS_PER_EMAIL_PER_DAY = 15;
+// Limits on load, not decisions about anyone. Counted per UTC day in the database,
+// per account when signed in, otherwise per email typed by a guest. Neither proves
+// who applied, and several people may share one. The per-network limits in
+// middleware/rateLimit.js are separate, and kept in each server's memory.
+const AI_APPLICATIONS_PER_DAY = 15; // more are saved, but wait for a recruiter instead of spending on AI
+const MAX_APPLICATIONS_PER_DAY = 60; // beyond this, a temporary "try again tomorrow"
+
+// This application's number for the day. If it can't be counted, the application
+// is still saved, but nothing is spent on it.
+async function applicationNumber(req) {
+  const who = req.applicant?.id ? `account:${req.applicant.id}` : `email:${String(req.body.email).trim().toLowerCase()}`;
+  try {
+    return await CandidateRepo.takeDailySlot(crypto.createHash('sha256').update(who).digest('hex'), MAX_APPLICATIONS_PER_DAY);
+  } catch (err) {
+    console.error('Apply daily count failed:', err.message);
+    return AI_APPLICATIONS_PER_DAY + 1;
+  }
+}
 
 // --- Manual details entry (applicant has no résumé) -------------------------
 // Parse the structured details the careers form collects and map them to the
@@ -109,6 +127,23 @@ exports.getJob = async (req, res) => {
   }
 };
 
+// Link to the portal account, only when this request is signed in to it. Never
+// inferred from the name, email or phone on the form.
+const accountLink = (req) => (req.applicant?.id ? { applicantId: req.applicant.id, applicantLinkedAt: new Date().toISOString() } : {});
+
+// Returns null when the database already holds this same submission: another copy
+// of the request got there first. A file stored for a record that was not saved is
+// removed, unless the database says it is in use.
+async function saveApplication(data) {
+  try {
+    return await CandidateRepo.create(data);
+  } catch (err) {
+    if (data.resumeUrl) await ResumeFiles.removeUnused([data.resumeUrl]);
+    if (err.code === '23505' && data.leadMetaId) return null;
+    throw err;
+  }
+}
+
 // @desc    Public application submission
 // @route   POST /api/public/apply
 // @access  Public
@@ -124,22 +159,14 @@ exports.apply = async (req, res) => {
     if (String(name).trim().length > 200) {
       return res.status(400).json({ success: false, message: 'Name is too long.' });
     }
-    // Per-email daily cap: bound how many (AI-triggering) applications a single
-    // email can create in 24h, independent of the per-IP limiter.
-    try {
-      const recent = await CandidateRepo.countRecentByEmail(
-        email,
-        new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
-      );
-      if (recent >= MAX_APPLICATIONS_PER_EMAIL_PER_DAY) {
-        return res.status(429).json({
-          success: false,
-          message: 'You have submitted several applications recently. Please try again later.',
-        });
-      }
-    } catch (capErr) {
-      console.error('Apply per-email cap check failed:', capErr.message);
-    }
+    // The same form sent again (a lost reply, a double click) is one application.
+    const key = submissionKey('apply', req.applicant?.id, req.body, req.file);
+    const received = (title) => res.status(201).json({
+      success: true,
+      message: `Thank you, ${name.trim()}! Your application for ${title} has been received.`,
+    });
+    const isRetry = key && (await CandidateRepo.knownLeadMetaIds([key]).catch(() => new Set())).has(key);
+
     // A logged-in applicant (attachApplicant) may reuse their saved primary
     // résumé instead of uploading one. An applicant with NO résumé may instead
     // enter their details manually (manualDetails).
@@ -156,26 +183,11 @@ exports.apply = async (req, res) => {
       return res.status(404).json({ success: false, message: 'This position is no longer accepting applications.' });
     }
 
-    // Block a repeat application to the same role. For a SIGNED-IN applicant the
-    // check is per-ACCOUNT, not per-email: email is an unverified claim on the
-    // public form, so an anonymous submission carrying someone else's address
-    // must not be able to lock the real owner out of applying to that role.
-    // Anonymous submissions still dedup on email, which is all we know of them.
-    try {
-      const alreadyApplied = req.applicant
-        ? await CandidateRepo.existsForJobApplicant(job._id, req.applicant.id)
-        : await CandidateRepo.existsForJobEmail(job._id, email);
-      if (alreadyApplied) {
-        return res.status(409).json({
-          success: false,
-          code: 'ALREADY_APPLIED',
-          message: "You've already applied to this position. You can track its status from your portal.",
-        });
-      }
-    } catch (dupErr) {
-      // Non-fatal: don't block a genuine applicant if the check itself errors.
-      console.error('Apply dedup check failed:', dupErr.message);
-    }
+    if (isRetry) return received(job.title);
+
+    // An application is never refused because its email, phone or account was used
+    // before: that may be someone else. It is saved, and held for a recruiter
+    // (settleHold), and the applicant is told nothing about other records.
 
     // 2) Parse screening answers (sent as a JSON string from the form).
     let screeningAnswers = [];
@@ -231,6 +243,20 @@ exports.apply = async (req, res) => {
       });
     }
 
+    // Last, so an incomplete form doesn't use up the day's allowance.
+    const number = await applicationNumber(req);
+    if (number > MAX_APPLICATIONS_PER_DAY) {
+      res.set('Retry-After', String(Math.ceil((new Date().setUTCHours(24, 0, 0, 0) - Date.now()) / 1000)));
+      return res.status(429).json({
+        success: false,
+        code: 'TEMPORARY_LIMIT',
+        message: 'We have received an unusually high number of applications with these details today, so this one was not saved. This is a temporary limit, not a decision about you. Please try again tomorrow.',
+      });
+    }
+    const analysis = number > AI_APPLICATIONS_PER_DAY
+      ? { analysisStatus: CandidateRepo.HELD, analysisError: 'Not analysed automatically, because many applications arrived with the same email or account today.' }
+      : { analysisStatus: 'pending' };
+
     // 2c) MANUAL DETAILS path — applicant has no résumé. Store the structured
     //     details DIRECTLY (no file, no AI round-trip) so the profile is complete
     //     and searchable immediately, and compute an instant deterministic fit
@@ -241,7 +267,7 @@ exports.apply = async (req, res) => {
         { skills: mapped.skills, experience: mapped.experience, projects: mapped.projects, aiAnalysis: {} },
         job
       );
-      const candidate = await CandidateRepo.create({
+      const saved = await saveApplication({
         name: name.trim(),
         email: String(email).trim().toLowerCase(),
         phone: (phone || '').trim(),
@@ -253,7 +279,7 @@ exports.apply = async (req, res) => {
         projects: mapped.projects,
         resumeUrl: null, // no résumé on file — details entered manually
         jobId: job._id,
-        applicantId: req.applicant?.id,
+        ...accountLink(req),
         status: 'Applied',
         source: 'Application',
         screeningAnswers,
@@ -263,7 +289,9 @@ exports.apply = async (req, res) => {
         // these fields and runs the full report). The deterministic score below
         // is an INSTANT baseline so the candidate is scored + ranked immediately,
         // and remains the score if AI is unconfigured/unavailable.
-        analysisStatus: 'pending',
+        ...analysis,
+        leadMetaId: key || undefined,
+        contactHold: 'unchecked', // until compared with the other records below
         aiAnalysis: {
           overallScore: det.score,
           screeningVerdict: verdictFromScore(det.score),
@@ -272,11 +300,8 @@ exports.apply = async (req, res) => {
           analyzedFrom: 'form',   // analysis is from the entered details, not a résumé
         },
       });
-      return res.status(201).json({
-        success: true,
-        message: `Thank you, ${name.trim()}! Your application for ${job.title} has been received.`,
-        data: { _id: candidate._id },
-      });
+      if (saved) await ContactGuard.settleHold(saved);
+      return received(job.title);
     }
 
     // 3) Store the résumé. Either the uploaded file, or a COPY of the applicant's
@@ -298,7 +323,7 @@ exports.apply = async (req, res) => {
     // 4) Create the candidate from the applicant's own details and QUEUE the
     //    résumé for background AI analysis. Applicants are never blocked by AI
     //    being unconfigured/rate-limited — the worker attaches scores later.
-    const candidate = await CandidateRepo.create({
+    const saved = await saveApplication({
       name: name.trim(),
       email: String(email).trim().toLowerCase(),
       phone: (phone || '').trim(),
@@ -306,21 +331,20 @@ exports.apply = async (req, res) => {
       salaryExpectation: (salaryExpectation || '').trim(),
       resumeUrl: stored.url,
       jobId: job._id,
-      applicantId: req.applicant?.id, // link to the portal account when signed in
+      ...accountLink(req),
       status: 'Applied',
       source: 'Application',
       screeningAnswers,
       quizResult,
       consentAt: new Date().toISOString(), // applicant consented on the apply form
-      analysisStatus: 'pending',
+      ...analysis,
+      leadMetaId: key || undefined,
+      contactHold: 'unchecked',
       aiAnalysis: {},
     });
 
-    return res.status(201).json({
-      success: true,
-      message: `Thank you, ${name.trim()}! Your application for ${job.title} has been received.`,
-      data: { _id: candidate._id },
-    });
+    if (saved) await ContactGuard.settleHold(saved);
+    return received(job.title);
   } catch (error) {
     console.error('Apply error:', error);
     return res.status(500).json({ success: false, message: 'Something went wrong submitting your application. Please try again.' });

@@ -11,7 +11,7 @@
 // never needs a schema migration. Each vector is tagged with the model that
 // produced it; only same-tag vectors are ever compared (see candidateMatcher).
 
-const axios = require('axios');
+const AiBudget = require('./aiBudget');
 // SettingsRepo is lazy-required inside resolveConfig() so the pure text builders
 // (buildCandidateText/buildJobText) can be imported without pulling in the DB
 // client — keeps the unit tests and CI free of Supabase config.
@@ -61,7 +61,7 @@ async function isAvailable() {
 async function embedNvidia(texts, model, apiKey, inputType) {
   const out = [];
   for (const group of chunk(texts, BATCH)) {
-    const r = await axios.post(
+    const r = await AiBudget.post(
       'https://integrate.api.nvidia.com/v1/embeddings',
       { input: group, model, input_type: inputType === 'query' ? 'query' : 'passage', encoding_format: 'float', truncate: 'END' },
       { headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' }, timeout: 30000 }
@@ -74,7 +74,7 @@ async function embedNvidia(texts, model, apiKey, inputType) {
 async function embedOpenai(texts, model, apiKey) {
   const out = [];
   for (const group of chunk(texts, BATCH)) {
-    const r = await axios.post(
+    const r = await AiBudget.post(
       'https://api.openai.com/v1/embeddings',
       { input: group, model, encoding_format: 'float' },
       { headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' }, timeout: 30000 }
@@ -89,7 +89,7 @@ async function embedGemini(texts, model, apiKey, inputType) {
   const taskType = inputType === 'query' ? 'RETRIEVAL_QUERY' : 'RETRIEVAL_DOCUMENT';
   const out = [];
   for (const group of chunk(texts, BATCH)) {
-    const r = await axios.post(
+    const r = await AiBudget.post(
       `https://generativelanguage.googleapis.com/v1beta/models/${model}:batchEmbedContents?key=${apiKey}`,
       { requests: group.map((t) => ({ model: `models/${model}`, content: { parts: [{ text: t }] }, taskType })) },
       { headers: { 'Content-Type': 'application/json' }, timeout: 30000 }

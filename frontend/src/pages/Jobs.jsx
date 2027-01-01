@@ -131,14 +131,15 @@ const Jobs = () => {
   };
 
   const handleDeleteJob = async (jobId) => {
-    if (!window.confirm('Warning: Deleting this job will also delete all associated candidates and parsing analyses. Proceed?')) return;
+    if (!window.confirm('Delete this job and every application in it, including any still waiting to be checked? This cannot be undone.')) return;
     try {
-      await api.delete(`/jobs/${jobId}`);
-      fetchJobs();
-      setActiveMenuId(null);
+      const res = await api.delete(`/jobs/${jobId}`);
+      window.alert(res.data.message);
     } catch (err) {
-      console.error(err);
+      window.alert(err.response?.data?.message || 'The connection failed, so it is unknown whether the job was deleted. Refresh and check.');
     }
+    fetchJobs();
+    setActiveMenuId(null);
   };
 
   // Use departments and locations from global custom settings

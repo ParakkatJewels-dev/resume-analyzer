@@ -13,6 +13,7 @@ const JobRepo = require('../models/jobRepo');
 const AuditRepo = require('../models/auditRepo');
 const GoogleSheets = require('./googleSheetsService');
 const WhatsApp = require('./whatsappService');
+const ContactGuard = require('./contactGuard');
 const LeadIngestion = require('./leadIngestion');
 const { parseXlsx } = require('../utils/xlsxParser');
 
@@ -50,6 +51,7 @@ function parseCsv(text) {
 
 // Header synonyms → our canonical field. Matched case/space-insensitively.
 const FIELD_SYNONYMS = {
+  sourceId: ['id', 'leadid', 'leadgenid', 'responseid', 'submissionid', 'entryid', 'recordid'],
   name: ['name', 'fullname', 'candidate', 'candidatename', 'applicant', 'applicantname'],
   email: ['email', 'emailaddress', 'e-mail', 'mail'],
   phone: ['phone', 'phonenumber', 'mobile', 'mobilenumber', 'whatsapp', 'whatsappnumber', 'contact', 'contactnumber', 'tel', 'telephone'],
@@ -85,11 +87,6 @@ function mapHeaders(headerRow) {
 const isEmail = (s) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(s || '').trim());
 const isHttpUrl = (s) => /^https?:\/\/\S+$/i.test(String(s || '').trim());
 
-const phoneKeyOf = (phone) => {
-  const d = String(phone || '').replace(/\D/g, '');
-  return d.length >= 8 ? d.slice(-10) : ''; // last-10-digit key, tolerant of +country code
-};
-
 /**
  * Import leads from a .csv/.xlsx buffer into the chosen `job`. Identity is email
  * OR phone — a phone-only lead sheet (the common Meta-ad case) is fine. EVERY row
@@ -109,11 +106,14 @@ async function importCsvLeads(settings, job, buffer, actor = null) {
     summary.errors.push(`Could not read the sheet (${e.message}). Re-save it as .xlsx or .csv and try again.`);
     return summary;
   }
-  return importTable(settings, job, table, { actor, summary });
+  // Uploading the very same file again adds nothing. A different file is a new
+  // source, so its rows are kept and compared, never assumed to be repeats.
+  const sourceKey = `file:${crypto.createHash('sha256').update(buffer).digest('hex')}`;
+  return importTable(settings, job, table, { actor, summary, sourceKey });
 }
 
 const emptySummary = () => ({
-  totalRows: 0, created: 0, duplicates: 0, skippedNoContact: 0,
+  totalRows: 0, created: 0, duplicates: 0, held: 0,
   withResume: 0, whatsappSent: 0, whatsappSkipped: 0, errors: [],
 });
 
@@ -122,7 +122,7 @@ const emptySummary = () => ({
  * earlier sync are skipped even if that lead has since been deleted. `notify`
  * controls whether new leads are messaged on WhatsApp.
  */
-async function importTable(settings, job, table, { actor = null, summary = emptySummary(), live = false, notify = true, stopAt = Infinity } = {}) {
+async function importTable(settings, job, table, { actor = null, summary = emptySummary(), live = false, sourceKey = '', notify = true, stopAt = Infinity } = {}) {
   table = table.filter((r) => r.some((c) => String(c).trim() !== ''));
   if (!table.length) { summary.errors.push('The file is empty.'); return summary; }
 
@@ -138,58 +138,80 @@ async function importTable(settings, job, table, { actor = null, summary = empty
   }
   const cell = (row, field) => (cols[field] !== undefined ? String(row[cols[field]] || '').trim() : '');
 
-  // Pre-load existing identities for THIS job in one paginated query so dedup is
-  // a set lookup rather than a query per row.
-  const seenEmails = new Set();
-  const seenPhones = new Set();
-  try {
-    for (const e of await CandidateRepo.listIdentitiesForJobs([job._id])) {
-      if (e.email) seenEmails.add(String(e.email).toLowerCase());
-      const pk = phoneKeyOf(e.phone);
-      if (pk) seenPhones.add(pk);
+  // Which source record each row is. The sheet's own ID column is best; Meta's
+  // "l:123…" IDs are unique everywhere and match leads that arrive by polling.
+  // Without an ID, identical rows are told apart by counting them, so re-reading
+  // an unchanged sheet adds nothing and two people with the same details stay two.
+  // A repeated ID with different details may be another person: kept and held.
+  const counts = new Map();
+  const byId = new Map();
+  const rows = dataRows.slice(0, MAX_ROWS).map((row) => {
+    const sourceId = cell(row, 'sourceId');
+    let metaId = /^l:\d+$/i.test(sourceId) ? sourceId.slice(2) : null;
+    const email = cell(row, 'email').toLowerCase();
+    const person = {
+      name: cell(row, 'name'), email: isEmail(email) ? email : '', phone: cleanPhone(cell(row, 'phone')),
+      resumeUrl: cell(row, 'resumeUrl'), location: cell(row, 'location'), salary: cell(row, 'salary'),
+    };
+    const content = JSON.stringify(person);
+    let identity = metaId ? `meta|${metaId}` : sourceId && `id|${sourceKey}|${sourceId}`;
+    let repeatedId = false;
+    if (identity) {
+      if (!byId.has(identity)) byId.set(identity, content);
+      else if (byId.get(identity) !== content) { identity += `|${content}`; repeatedId = true; metaId = null; }
+    } else {
+      counts.set(content, (counts.get(content) || 0) + 1);
+      identity = `row|${sourceKey}|${content}|${counts.get(content)}`;
     }
-  } catch (_) { /* dedup is best-effort */ }
+    const key = rowKey(identity);
+    // Stored with the lead, where the database keeps it unique.
+    return { ...person, recordId: metaId || `sheet:${job._id}:${key}`, key, repeatedId };
+  });
+  summary.totalRows = rows.length;
 
-  // Build the rows to create (dedup within the sheet + against existing).
-  const toCreate = [];
-  const identityOf = (row) => {
-    const email = cell(row, 'email').toLowerCase();
-    return isEmail(email) ? email : phoneKeyOf(cell(row, 'phone'));
-  };
-  const keys = live ? [...new Set(dataRows.slice(0, MAX_ROWS).map(identityOf).filter(Boolean).map(rowKey))] : [];
-  const handled = live ? await JobRepo.seenSheetRows(job._id, keys) : new Set();
-  for (const row of dataRows.slice(0, MAX_ROWS)) {
-    summary.totalRows += 1;
-    const email = cell(row, 'email').toLowerCase();
-    const emailKey = isEmail(email) ? email : '';
-    const phoneKey = phoneKeyOf(cell(row, 'phone'));
-    if (!emailKey && !phoneKey) { summary.skippedNoContact += 1; continue; }
-    if (live && handled.has(rowKey(emailKey || phoneKey))) { summary.duplicates += 1; continue; }
+  let fresh;
+  let reasons;
+  try {
+    const handled = live ? await JobRepo.seenSheetRows(job._id, [...new Set(rows.map((r) => r.key))]) : new Set();
+    const known = await CandidateRepo.knownLeadMetaIds([...new Set(rows.filter((r) => !handled.has(r.key)).map((r) => r.recordId))]);
+    const seen = new Set();
+    fresh = rows.filter((r) => {
+      if (handled.has(r.key) || seen.has(r.key) || known.has(r.recordId)) return false;
+      return seen.add(r.key);
+    });
+    summary.duplicates = rows.length - fresh.length;
+    reasons = (await ContactGuard.review(fresh)).map((reason, i) => reason || (fresh[i].repeatedId ? 'repeated_id' : ''));
+  } catch (e) {
+    // Without these checks we could message the wrong person, so import nothing.
+    summary.errors.push(`Could not check for existing applicants (${e.message}). Nothing was imported; please try again.`);
+    return summary;
+  }
 
-    const dup = (emailKey && seenEmails.has(emailKey)) || (!emailKey && phoneKey && seenPhones.has(phoneKey));
-    if (dup) { summary.duplicates += 1; continue; }
-    if (emailKey) seenEmails.add(emailKey);
-    if (phoneKey) seenPhones.add(phoneKey);
-
-    const resumeUrl = cell(row, 'resumeUrl');
-    const hasResume = isHttpUrl(resumeUrl);
+  const held = new Set(); // upload tokens of records a recruiter must check first
+  const toCreate = fresh.map((r, i) => {
+    const hasResume = isHttpUrl(r.resumeUrl);
     if (hasResume) summary.withResume += 1;
-    toCreate.push({
-      name: cell(row, 'name') || 'Lead (name pending)',
-      email: emailKey, // '' when phone-only (column is not-null but allows empty)
-      phone: cleanPhone(cell(row, 'phone')),
-      currentLocation: cell(row, 'location') || undefined,
-      salaryExpectation: cell(row, 'salary') || undefined,
-      resumeUrl: hasResume ? resumeUrl : null,
+    const resumeUploadToken = crypto.randomBytes(24).toString('hex');
+    if (reasons[i]) { summary.held += 1; held.add(resumeUploadToken); }
+    return {
+      name: r.name || ContactGuard.PLACEHOLDER_NAME,
+      email: r.email, // '' when phone-only (column is not-null but allows empty)
+      phone: r.phone,
+      currentLocation: r.location || undefined,
+      salaryExpectation: r.salary || undefined,
+      resumeUrl: hasResume ? r.resumeUrl : null,
       jobId: job._id,
       status: 'Applied',
       source: 'Sheet',
       analysisStatus: 'completed', // a résumé must arrive via WhatsApp/upload to be scored
-      consentAt: new Date().toISOString(),
-      resumeUploadToken: crypto.randomBytes(24).toString('hex'),
+      consentAt: null, // a sheet row is not proof of consent
+      resumeUploadToken,
+      leadMetaId: r.recordId,
       aiAnalysis: {},
-    });
-  }
+      notes: ContactGuard.noteFor(reasons[i]),
+      contactHold: reasons[i],
+    };
+  });
 
   // Bulk-insert in chunks (fast even for thousands of rows).
   const created = [];
@@ -205,7 +227,7 @@ async function importTable(settings, job, table, { actor = null, summary = empty
 
   // Remember the rows only when every batch was stored, so failures are retried.
   if (live && !summary.errors.some((e) => e.startsWith('A batch'))) {
-    await JobRepo.markSheetRows(job._id, keys.filter((k) => !handled.has(k)));
+    await JobRepo.markSheetRows(job._id, [...new Set(rows.map((r) => r.key))]);
   }
 
   // Ask each new lead (without a résumé) for one over WhatsApp — self-disables
@@ -213,7 +235,9 @@ async function importTable(settings, job, table, { actor = null, summary = empty
   const appBaseUrl = LeadIngestion._appBaseUrl();
   const canSend = notify && WhatsApp.isConfigured(settings);
   for (const c of created) {
-    if (c.resumeUrl || !c.phone || !canSend || (live && (summary.whatsappSent >= MAX_SYNC_MESSAGES || Date.now() >= stopAt))) { summary.whatsappSkipped += 1; continue; }
+    if (c.resumeUrl || !c.phone || !canSend || held.has(c.resumeUploadToken) || (live && (summary.whatsappSent >= MAX_SYNC_MESSAGES || Date.now() >= stopAt))) { summary.whatsappSkipped += 1; continue; }
+    // Again, now that it is stored: another import may have added the same contact.
+    if (!(await ContactGuard.clearToSend(c))) { summary.held += 1; summary.whatsappSkipped += 1; continue; }
     const wa = await WhatsApp.sendResumeRequest(settings, {
       toPhone: c.phone, name: c.name, jobTitle: job.title,
       uploadUrl: `${appBaseUrl}/u/${c.resumeUploadToken}`,
@@ -244,13 +268,13 @@ async function syncGoogleSheet(settings, { _id }, { stopAt } = {}) {
   const firstSync = !job.googleSheetSyncedAt;
   try {
     const table = await GoogleSheets.readSheet(settings, job.googleSheetId, job.googleSheetGid);
-    const summary = await importTable(settings, job, table, { live: true, notify: !firstSync, stopAt });
+    const summary = await importTable(settings, job, table, { live: true, sourceKey: `${job.googleSheetId}:${job.googleSheetGid || ''}`, notify: !firstSync, stopAt });
     if (summary.errors.length) throw new Error(summary.errors[0]);
     if (summary.created || firstSync) {
       const unsent = summary.created - summary.whatsappSent - summary.withResume;
       await JobRepo.finishGoogleSheet(job._id, lock, {
         syncedAt: new Date().toISOString(),
-        status: `OK: ${summary.created} new lead(s), ${summary.whatsappSent} WhatsApp message(s) sent.${unsent > 0 ? ` ${unsent} not messaged; send requests from the Leads page.` : ''}`,
+        status: `OK: ${summary.created} new lead(s), ${summary.whatsappSent} WhatsApp message(s) sent.${unsent > 0 ? ` ${unsent} not messaged; send requests from the Leads page.` : ''}${summary.held ? ` ${summary.held} held for review: shared, conflicting or missing contact details.` : ''}`,
       });
     } else {
       await JobRepo.finishGoogleSheet(job._id, lock, { syncedAt: new Date().toISOString(), status: job.googleSheetStatus?.startsWith('OK') ? job.googleSheetStatus : 'OK: no new leads.' });

@@ -163,10 +163,17 @@ alter table candidates add column if not exists quiz_result jsonb not null defau
 -- GDPR consent timestamp (set when an applicant submits via the public portal)
 alter table candidates add column if not exists consent_at timestamptz;
 -- Careers-portal account that owns this application (nullable; anonymous applies
--- stay null and are matched to a portal account by email). ON DELETE SET NULL so
+-- stay null and are never matched to an account by email). ON DELETE SET NULL so
 -- deleting a portal account never cascades away the application record.
 alter table candidates add column if not exists applicant_id uuid references applicants(id) on delete set null;
 create index if not exists candidates_applicant_id_idx on candidates(applicant_id);
+-- Set only when the application was sent while signed in to that account. Links
+-- without it (older rows, or any made by hand) are not proof of who applied.
+alter table candidates add column if not exists applicant_linked_at timestamptz;
+-- Why someone must check whose record this is (see services/contactGuard.js), and
+-- when a recruiter did. While held, a record is never purged automatically.
+alter table candidates add column if not exists contact_hold text;
+alter table candidates add column if not exists contact_checked_at timestamptz;
 -- Applicant-provided details captured on the public apply form.
 alter table candidates add column if not exists current_location text;
 alter table candidates add column if not exists salary_expectation text;
@@ -531,6 +538,168 @@ do $$ begin
       allowed_mime_types = excluded.allowed_mime_types;
   end if;
 end $$;
+
+-- ---------------------------------------------------------------------------
+--  Deleting résumé files and portal accounts without a race
+-- ---------------------------------------------------------------------------
+-- A file is deleted from storage outside the database, so "nobody uses it" must
+-- stay true from the check until long after the delete. release_resume_file()
+-- retires the name for good: from that commit on, the trigger refuses any row,
+-- from any writer, that points at it. Names are random and never reused.
+create table if not exists retired_resume_files (
+  name       text primary key,
+  retired_at timestamptz not null default now()
+);
+alter table retired_resume_files enable row level security;
+
+-- The file name in a link, ignoring the kind of link, its token and letter case.
+-- '%' means it can't be told (an encoded name in a storage link).
+create or replace function resume_file_name(p_url text) returns text
+language sql immutable as $$
+  select case when u like '%/object/%' and n like '%\%%' then '%' else n end
+  from (select u, regexp_replace(regexp_replace(u, '[?#].*$', ''), '^.*/', '') as n
+        from (select lower(replace(regexp_replace(coalesce(p_url, ''), '[[:space:][:cntrl:]]', '', 'g'), '\', '/')) as u) a) b
+$$;
+
+-- Both sides take the same lock, then look. Each look must see what the other
+-- side just committed, which only READ COMMITTED (the default) guarantees.
+create or replace function lock_resume_files() returns void
+language plpgsql volatile as $$
+begin
+  if current_setting('transaction_isolation') <> 'read committed' then
+    raise exception 'résumé file links can only be changed in READ COMMITTED transactions';
+  end if;
+  perform pg_advisory_xact_lock(hashtext('resume_files'));
+end $$;
+
+create or replace function refuse_retired_resume_file() returns trigger
+language plpgsql as $$
+declare v_name text := resume_file_name(new.resume_url);
+begin
+  if v_name = '' then return new; end if;
+  perform lock_resume_files();
+  if v_name = '%' or exists (select 1 from retired_resume_files where name = v_name) then
+    raise exception 'this résumé file was deleted or its link is not valid' using errcode = 'check_violation';
+  end if;
+  return new;
+end $$;
+drop trigger if exists candidates_resume_file_guard on candidates;
+create trigger candidates_resume_file_guard before insert or update of resume_url on candidates
+  for each row execute function refuse_retired_resume_file();
+alter table candidates enable always trigger candidates_resume_file_guard;
+drop trigger if exists applicants_resume_file_guard on applicants;
+create trigger applicants_resume_file_guard before insert or update of resume_url on applicants
+  for each row execute function refuse_retired_resume_file();
+alter table applicants enable always trigger applicants_resume_file_guard;
+
+-- True when no applicant or account uses the file. With p_retire, the name is
+-- also retired, and only then may the file be deleted from storage.
+create or replace function release_resume_file(p_url text, p_retire boolean) returns boolean
+language plpgsql volatile as $$
+declare v_name text := resume_file_name(p_url);
+begin
+  if v_name in ('', '%') then return false; end if;
+  perform lock_resume_files();
+  if exists (select 1 from candidates where resume_file_name(resume_url) in (v_name, '%'))
+     or exists (select 1 from applicants where resume_file_name(resume_url) in (v_name, '%')) then
+    return false;
+  end if;
+  if p_retire then
+    insert into retired_resume_files(name) values (v_name) on conflict do nothing;
+  end if;
+  return true;
+end $$;
+
+-- Every current record holding one of these phones (last ten digits) or emails
+-- (lower case). One statement, so one consistent snapshot however busy the table
+-- is, and one JSON value, so a cap on rows per reply can't quietly shorten it.
+create or replace function contact_matches(p_phones text[], p_emails text[]) returns jsonb
+language sql stable as $$
+  select coalesce(jsonb_agg(jsonb_build_object(
+    'id', id, 'name', name, 'email', email, 'phone', phone,
+    'applicant_id', applicant_id, 'applicant_linked_at', applicant_linked_at, 'contact_hold', contact_hold)), '[]')
+  from candidates
+  where deleted_at is null
+    and (right(regexp_replace(coalesce(phone, ''), '[^0-9]', '', 'g'), 10) = any(p_phones)
+      or lower(btrim(email, E' \t\r\n')) = any(p_emails))
+$$;
+
+-- Delete a portal account. Locking its row first makes a new application wait
+-- (the foreign key needs that row), so none can be linked, and then silently
+-- unlinked by ON DELETE SET NULL, between the count and the delete.
+-- Returns status 'deleted', 'linked' (kept, applications still use it) or 'missing'.
+create or replace function delete_portal_account(p_id uuid, p_unlink boolean)
+returns table (status text, linked integer, email text, resume_url text)
+language plpgsql volatile as $$
+declare v_account applicants; v_linked integer;
+begin
+  if current_setting('transaction_isolation') <> 'read committed' then
+    raise exception 'portal accounts can only be deleted in READ COMMITTED transactions';
+  end if;
+  select * into v_account from applicants a where a.id = p_id for update;
+  if not found then return query select 'missing', 0, null::text, null::text; return; end if;
+  select count(*) into v_linked from candidates c where c.applicant_id = p_id;
+  if v_linked > 0 and not p_unlink then
+    return query select 'linked', v_linked, null::text, null::text; return;
+  end if;
+  delete from applicants a where a.id = p_id;
+  return query select 'deleted', v_linked, v_account.email, v_account.resume_url;
+end $$;
+
+-- Daily limits (UTC): all AI requests together, and applications per account or per
+-- email typed by a guest (stored as a hash). Limits on load, not a record of who
+-- applied. One statement counts and checks, so simultaneous requests on any server
+-- each get their own number.
+create table if not exists daily_usage (
+  bucket text not null,
+  day    date not null,
+  used   integer not null,
+  primary key (bucket, day)
+);
+alter table daily_usage enable row level security;
+revoke all on daily_usage from public, anon, authenticated;
+
+-- The caller's number for today, or p_max + 1 when the day is full.
+create or replace function take_daily_slot(p_bucket text, p_max integer) returns integer
+language plpgsql volatile as $$
+declare v_used integer;
+begin
+  insert into daily_usage as u (bucket, day, used) values (p_bucket, (now() at time zone 'utc')::date, 1)
+    on conflict (bucket, day) do update set used = u.used + 1 where u.used < p_max
+    returning u.used into v_used;
+  return coalesce(v_used, p_max + 1);
+end $$;
+
+-- Delete a job with everyone in it, returning their résumé links so the files can
+-- be accounted for. Locking the job first makes a new application wait, so none
+-- can be deleted unseen. Null when there is no such job.
+create or replace function delete_job(p_id uuid) returns jsonb
+language plpgsql volatile as $$
+declare v_result jsonb;
+begin
+  if current_setting('transaction_isolation') <> 'read committed' then
+    raise exception 'jobs can only be deleted in READ COMMITTED transactions';
+  end if;
+  perform 1 from jobs where id = p_id for update;
+  if not found then return null; end if;
+  with gone as (delete from candidates where job_id = p_id returning resume_url)
+  select jsonb_build_object('candidates', count(*), 'resume_urls', coalesce(jsonb_agg(resume_url) filter (where resume_url is not null), '[]'))
+    into v_result from gone;
+  delete from jobs where id = p_id;
+  return v_result;
+end $$;
+
+-- Server only. Postgres lets every role (PUBLIC) call a new function unless told
+-- otherwise. They also run with the caller's own rights, never the owner's, so
+-- table grants and row level security would still stop anyone else.
+revoke all on function resume_file_name(text), lock_resume_files(), refuse_retired_resume_file(),
+  release_resume_file(text, boolean), contact_matches(text[], text[]), delete_portal_account(uuid, boolean), delete_job(uuid), take_daily_slot(text, integer)
+  from public, anon, authenticated;
+grant execute on function resume_file_name(text), lock_resume_files(), refuse_retired_resume_file(),
+  release_resume_file(text, boolean), contact_matches(text[], text[]), delete_portal_account(uuid, boolean), delete_job(uuid), take_daily_slot(text, integer)
+  to service_role;
+grant select, insert on retired_resume_files to service_role;
+grant select, insert, update, delete on daily_usage to service_role;
 
 alter table sheet_lead_ledger       enable row level security;
 alter table video_interviews        enable row level security;

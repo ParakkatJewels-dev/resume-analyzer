@@ -145,7 +145,7 @@ exports.importLeads = async (req, res) => {
       : 'WhatsApp is not configured yet, so no request messages were sent';
     const msg =
       `Imported ${summary.created} new lead(s), ${summary.duplicates} duplicate(s) skipped` +
-      (summary.skippedNoContact ? `, ${summary.skippedNoContact} row(s) without a phone or email` : '') +
+      (summary.held ? `, ${summary.held} held for review (shared, conflicting or missing contact details)` : '') +
       ` into "${job.title}". ${waNote}.`;
     return res.json({ success: summary.errors.length === 0, data: summary, message: msg });
   } catch (err) {

@@ -266,8 +266,7 @@ const ApplicantDetail = () => {
   const erasePerson = async () => {
     if (
       !window.confirm(
-        `GDPR ERASE ${applicant.name} (${applicant.email})?\n\nThis permanently deletes their portal account AND all ${applicant.applications?.length || 0
-        } of their applications AND every résumé file. This CANNOT be undone.`
+        `GDPR ERASE ${applicant.name} (${applicant.email})?\n\nThis permanently deletes their portal account and the applications they sent from it under this name, with the résumé files. Anything that may belong to someone else is kept and listed; if it is linked to this account, the account is kept too. This CANNOT be undone.`
       )
     )
       return;

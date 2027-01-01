@@ -1,7 +1,7 @@
 const { test, beforeEach, afterEach, mock } = require('node:test');
 const assert = require('node:assert/strict');
 
-process.env.JWT_SECRET = 'interview-test-secret';
+process.env.JWT_SECRET = 'unit-only-7Qm2Vx9Lr4Tz8Kb1Nc6Wd3Hf5Jg0';
 process.env.APP_URL = 'https://careers.example.test';
 
 const Repo = require('../models/videoInterviewRepo');
@@ -28,6 +28,7 @@ beforeEach(() => {
   mock.method(SettingsRepo, 'get', async () => ({}));
   mock.method(JobRepo, 'findById', async () => job);
   mock.method(CandidateRepo, 'findByIdApi', async () => candidate);
+  mock.method(CandidateRepo, 'listByContact', async () => []);
   mock.method(Ai, 'buildQuestions', async () => ['Q1', 'Q2']);
   mock.method(console, 'error', () => {});
 });

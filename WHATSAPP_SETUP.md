@@ -132,6 +132,13 @@ the sheet are imported without messaging anyone. New rows get the WhatsApp résu
 To message the older ones, use **Leads → Send requests**. Use one intake per ad: if a sheet
 receives the same leads as Meta Lead Ads polling, link only one of them.
 
+**Keep the sheet's ID column** (Meta exports call it `id`). It is how a row is recognised next
+time. Without one, editing a row makes it a new record, held for review.
+
+**Held for review:** a lead is stored but not messaged when its name or phone is missing, or its
+phone or email is also on another record. Matching details never prove two records are one
+person, so nothing is merged or dropped. Check the lead, then use **Resend** on the Leads page.
+
 ## 7. Video interview invites
 
 1. Create a second template (Utility) with exactly three body variables, in this order:
@@ -168,6 +175,6 @@ Take one interview yourself on an Android phone and an iPhone before inviting ca
 - **`RUN_WORKER` must not be `false`** unless you run a separate `npm run worker` — the
   worker is what analyzes résumés *and* polls Meta leads.
 - Leads imported **before** WhatsApp is configured don't get a message retroactively
-  (re-import, or send from a configured state).
+  (use **Leads → Send requests** once it is configured).
 - The **24-hour window:** our “use your link” reply is free-form and only allowed because the
   candidate just messaged us. First contact always needs the approved template.

@@ -1,4 +1,5 @@
 const axios = require('axios');
+const AiBudget = require('./aiBudget');
 const { sanitizeUntrustedText } = require('../utils/promptSafety');
 
 // Older versions of Settings could save the built-in default as an explicit
@@ -331,7 +332,7 @@ class AIService {
       if (provider === 'nvidia') {
         // NVIDIA's /models endpoint doesn't require auth, so it can't validate a
         // key. Probe with a 1-token completion instead — a bogus key returns 401.
-        await axios.post(
+        await AiBudget.post(
           'https://integrate.api.nvidia.com/v1/chat/completions',
           {
             model,
@@ -440,7 +441,7 @@ class AIService {
     try {
       let jsonText;
       if (provider === 'openai') {
-        const r = await axios.post(
+        const r = await AiBudget.post(
           'https://api.openai.com/v1/chat/completions',
           {
             model,
@@ -455,7 +456,7 @@ class AIService {
         );
         jsonText = r.data.choices[0].message.content;
       } else if (provider === 'nvidia') {
-        const r = await axios.post(
+        const r = await AiBudget.post(
           'https://integrate.api.nvidia.com/v1/chat/completions',
           {
             model,
@@ -470,7 +471,7 @@ class AIService {
         );
         jsonText = r.data.choices[0].message.content;
       } else if (provider === 'claude') {
-        const r = await axios.post(
+        const r = await AiBudget.post(
           'https://api.anthropic.com/v1/messages',
           {
             model,
@@ -693,7 +694,7 @@ Analyze the resume against THIS job. Extract every field, apply the scoring rubr
 
   // --- OpenAI Provider ---
   static async analyzeWithOpenAI(resumeText, job, apiKey = process.env.OPENAI_API_KEY, model) {
-    const response = await axios.post(
+    const response = await AiBudget.post(
       'https://api.openai.com/v1/chat/completions',
       {
         model: model || this.defaultModel('openai'),
@@ -718,7 +719,7 @@ Analyze the resume against THIS job. Extract every field, apply the scoring rubr
 
   // --- NVIDIA NIM Provider (OpenAI-compatible endpoint) ---
   static async analyzeWithNvidia(resumeText, job, apiKey = process.env.NVIDIA_API_KEY, model) {
-    const response = await axios.post(
+    const response = await AiBudget.post(
       'https://integrate.api.nvidia.com/v1/chat/completions',
       {
         model: model || this.defaultModel('nvidia'),
@@ -744,7 +745,7 @@ Analyze the resume against THIS job. Extract every field, apply the scoring rubr
 
   // --- Claude Provider ---
   static async analyzeWithClaude(resumeText, job, apiKey = process.env.CLAUDE_API_KEY, model) {
-    const response = await axios.post(
+    const response = await AiBudget.post(
       'https://api.anthropic.com/v1/messages',
       {
         // Note: newer Claude models reject the `temperature` parameter (400),
@@ -771,7 +772,7 @@ Analyze the resume against THIS job. Extract every field, apply the scoring rubr
 
   // --- Gemini Provider ---
   static generateWithGemini(apiKey, model, prompt, generationConfig, timeout) {
-    return axios.post(
+    return AiBudget.post(
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
       {
         contents: [{ parts: [{ text: prompt }] }],

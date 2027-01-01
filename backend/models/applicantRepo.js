@@ -95,36 +95,20 @@ const ApplicantRepo = {
     return toApi(data);
   },
 
-  // Delete the account by id (account-only). Applications keep their rows —
-  // candidates.applicant_id is set null by the FK. Returns email + resume_url.
-  async deleteById(id) {
-    const { data, error } = await getClient()
-      .from(TABLE)
-      .delete()
-      .eq('id', id)
-      .select('id, email, resume_url');
+  // Delete the account in one database step. Without `unlink` it is kept while any
+  // application is linked to it; with it, those are kept but lose the link.
+  // Returns { status: 'deleted' | 'linked' | 'missing', linked, email, resumeUrl }.
+  async deleteAccount(id, { unlink = false } = {}) {
+    const { data, error } = await getClient().rpc('delete_portal_account', { p_id: id, p_unlink: unlink });
     if (error) throw error;
-    return data && data.length ? { _id: data[0].id, email: data[0].email, resumeUrl: data[0].resume_url } : null;
+    const r = data[0];
+    return { status: r.status, linked: r.linked, email: r.email, resumeUrl: r.resume_url };
   },
 
   async findRawById(id) {
     const { data, error } = await getClient().from(TABLE).select('*').eq('id', id).maybeSingle();
     if (error) throw error;
     return data || null;
-  },
-
-  // GDPR: delete the portal account for an email. Returns the removed account's
-  // saved primary résumé URL (if any) for storage cleanup, or null if no account.
-  async deleteByEmail(email) {
-    const e = normalizeEmail(email);
-    if (!e) return null;
-    const { data, error } = await getClient()
-      .from(TABLE)
-      .delete()
-      .eq('email', e)
-      .select('id, resume_url');
-    if (error) throw error;
-    return data && data.length ? { _id: data[0].id, resumeUrl: data[0].resume_url } : null;
   },
 
   async matchPassword(plain, rawRow) {

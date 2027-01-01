@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useRef, useState, useEffect } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import api from '../services/api';
 import portalApi from '../services/portalApi';
@@ -30,6 +30,7 @@ const CareerApply = () => {
   const [usePrimaryResume, setUsePrimaryResume] = useState(true);
   const [primaryResumeName, setPrimaryResumeName] = useState('');
 
+  const submissionId = useRef(crypto.randomUUID?.() || ''); // lets the server recognise this same form sent twice
   const [showForm, setShowForm] = useState(false); // Toggle to show application wizard
   const [descExpanded, setDescExpanded] = useState(false);
   const [skillsExpanded, setSkillsExpanded] = useState(false);
@@ -372,6 +373,7 @@ const CareerApply = () => {
       if (reuseSaved) fd.append('usePrimaryResume', 'true');
     }
     fd.append('jobId', id);
+    fd.append('submissionId', submissionId.current);
     fd.append('name', form.name);
     fd.append('email', form.email);
     fd.append('phone', form.phone);
@@ -573,7 +575,7 @@ const CareerApply = () => {
                   {appliedAppId ? (
                     <div className="text-center space-y-3">
                       <p className="text-[9px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-[0.25em]">
-                        You have already applied for this position
+                        This account has already applied for this position
                       </p>
                       <Link
                         to={`/portal/applications/${appliedAppId}`}
@@ -582,6 +584,9 @@ const CareerApply = () => {
                         <span className="text-xs sm:text-sm">VIEW YOUR APPLICATION</span>
                         <ArrowRight size={14} />
                       </Link>
+                      <button type="button" onClick={() => setShowForm(true)} className="text-xs underline text-slate-500 dark:text-slate-400 cursor-pointer">
+                        Apply again, or for someone else
+                      </button>
                     </div>
                   ) : (
                     <button

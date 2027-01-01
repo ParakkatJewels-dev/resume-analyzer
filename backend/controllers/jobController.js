@@ -5,6 +5,8 @@ const SettingsRepo = require('../models/settingsRepo');
 const ParserService = require('../services/parserService');
 const AIService = require('../services/aiService');
 const AuditRepo = require('../models/auditRepo');
+const JobDeletion = require('../services/jobDeletion');
+const { failedDelete } = require('../utils/dbOutcome');
 const EmbeddingService = require('../services/embeddingService');
 
 // Regenerate a job's semantic-matching embedding (best-effort, off the response
@@ -165,13 +167,14 @@ exports.deleteJob = async (req, res) => {
     if (!job) {
       return res.status(404).json({ success: false, message: 'Job not found' });
     }
-    // Associated candidate rows are removed automatically (job_id cascade).
-    await JobRepo.remove(req.params.id);
-    AuditRepo.log(req.user, 'job.delete', { entityType: 'job', entityId: req.params.id, summary: `Deleted job "${job.title}" (and its candidates)` });
-    return res.json({ success: true, message: 'Job posting and associated candidates deleted successfully' });
+    const result = await JobDeletion.remove(req.params.id);
+    if (!result) return res.status(404).json({ success: false, message: 'Job not found' });
+    const message = JobDeletion.describe(result);
+    AuditRepo.log(req.user, 'job.delete', { entityType: 'job', entityId: req.params.id, summary: `"${job.title}": ${message}` });
+    return res.json({ success: true, message, data: { complete: result.complete, applicationsDeleted: result.candidates } });
   } catch (error) {
     console.error(error);
-    return res.status(500).json({ success: false, message: 'Server error deleting job posting' });
+    return res.status(500).json({ success: false, message: failedDelete(error, 'this job') });
   }
 };
 

@@ -189,6 +189,18 @@ class StorageService {
     throw new Error('Unsupported resume URL for download');
   }
 
+  // The file name of a résumé we store, or null for an external link (from a
+  // sheet) or anything else that is not ours to delete.
+  static storedName(resumeUrl) {
+    const url = String(resumeUrl || '');
+    if (url.startsWith('/uploads/')) return path.basename(url) || null;
+    if (!/^https?:\/\//i.test(url)) return null;
+    try {
+      const key = objectKeyFromUrl(new URL(url));
+      return key && decodeURIComponent(key.split('/').pop());
+    } catch (_) { return null; }
+  }
+
   /**
    * Best-effort removal of a stored resume file so no orphaned data is left
    * behind when a candidate is deleted. Never throws — a failed storage delete

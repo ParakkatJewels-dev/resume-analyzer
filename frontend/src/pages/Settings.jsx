@@ -922,7 +922,7 @@ const Settings = () => {
                       <ShieldCheck size={13} className="text-brand-500 mr-1.5" /> Data Retention (GDPR)
                     </span>
                     <p className="text-[10px] text-slate-400 mt-0.5">
-                      Automatically delete candidate records + résumé files older than this many days. Hired candidates are always kept. Set 0 to keep everything.
+                      Automatically delete candidate records + résumé files older than this many days. Hired candidates, and records still waiting to be checked, are always kept. Set 0 to keep everything.
                     </p>
                   </div>
                   <div className="flex items-center gap-2">

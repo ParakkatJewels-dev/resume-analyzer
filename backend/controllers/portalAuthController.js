@@ -1,4 +1,5 @@
 const jwt = require('jsonwebtoken');
+const { signingSecret } = require('../utils/signingSecret');
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const ApplicantRepo = require('../models/applicantRepo');
@@ -13,7 +14,7 @@ const DUMMY_HASH = bcrypt.hashSync('timing-equalizer-not-a-real-password', 12);
 // and their tokens carry `typ:'applicant'` so they can never reach recruiter
 // routes.
 const generateToken = (id) =>
-  jwt.sign({ id, typ: 'applicant' }, process.env.JWT_SECRET, { expiresIn: '30d' });
+  jwt.sign({ id, typ: 'applicant' }, signingSecret(), { expiresIn: '30d' });
 
 const appBaseUrl = () => {
   if (process.env.APP_URL) return process.env.APP_URL.replace(/\/$/, '');

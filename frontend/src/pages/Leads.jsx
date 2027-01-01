@@ -11,6 +11,7 @@ const STATUS_META = {
   no_request: { label: 'Not requested', cls: 'bg-slate-500/10 text-slate-500 dark:text-slate-400 border-slate-500/20' },
   analyzing: { label: 'Analyzing', cls: 'bg-brand-500/10 text-brand-600 dark:text-brand-400 border-brand-500/20' },
   failed: { label: 'Analysis failed', cls: 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/20' },
+  needs_review: { label: 'File needs review', cls: 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/20' },
   analyzed: { label: 'Analyzed', cls: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20' },
 };
 const SOURCE_META = {
@@ -91,15 +92,17 @@ const Leads = () => {
 
   useEffect(() => { fetchLeads(); }, [fetchLeads]);
 
-  const resend = async (lead) => {
+  const resend = async (lead, confirmed = false) => {
     setResendingId(lead._id);
     try {
-      const res = await api.post(`/candidates/${lead._id}/resend-request`);
+      const res = await api.post(`/candidates/${lead._id}/resend-request`, { confirmed });
       showFlash('success', res.data.message || 'Request sent.');
       setLeads((prev) => prev.map((x) => (x._id === lead._id ? { ...x, leadStatus: 'awaiting', resumeRequestedAt: new Date().toISOString() } : x)));
       setStats((s) => (lead.leadStatus === 'no_request' ? { ...s, noRequest: Math.max(0, (s.noRequest || 1) - 1), awaiting: (s.awaiting || 0) + 1 } : s));
     } catch (err) {
-      showFlash('error', err.response?.data?.message || 'Could not send the request.');
+      const data = err.response?.data;
+      if (data?.needsConfirmation && window.confirm(`${data.message}\n\nSend anyway?`)) return resend(lead, true);
+      showFlash('error', data?.message || 'Could not send the request.');
     } finally {
       setResendingId(null);
     }
@@ -171,10 +174,11 @@ const Leads = () => {
       )}
 
       {/* Stats (exact counts — scoped to the job filter) */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
         <StatCard label="Total leads" value={stats.total || 0} />
         <StatCard label="Awaiting résumé" value={stats.awaiting || 0} tone="text-amber-600 dark:text-amber-400" />
         <StatCard label="Résumés received" value={stats.received || 0} tone="text-brand-600 dark:text-brand-400" />
+        <StatCard label="Files to review" value={stats.needsReview || 0} tone="text-amber-700 dark:text-amber-400" />
         <StatCard label="Analyzed" value={stats.analyzed || 0} tone="text-emerald-600 dark:text-emerald-400" />
       </div>
 
@@ -204,6 +208,7 @@ const Leads = () => {
           <option value="no_request">Not requested</option>
           <option value="analyzing">Analyzing</option>
           <option value="analyzed">Analyzed</option>
+          <option value="needs_review">File needs review</option>
           <option value="failed">Analysis failed</option>
         </select>
       </div>
@@ -253,6 +258,9 @@ const Leads = () => {
                           {l.leadStatus === 'awaiting' && <Clock size={10} />}
                           {st.label}{l.leadStatus === 'analyzed' && l.overallScore != null ? ` · ${l.overallScore}` : ''}
                         </span>
+                        {l.reviewReason && (
+                          <div className="mt-1 text-[10px] text-amber-700 dark:text-amber-400 max-w-[200px]">Check first: {l.reviewReason}</div>
+                        )}
                       </td>
                       <td className="px-3 py-3 text-[11px] text-slate-400 whitespace-nowrap">{fmtDate(l.createdAt)}</td>
                       <td className="px-3 py-3">

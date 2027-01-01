@@ -1,10 +1,11 @@
 const jwt = require('jsonwebtoken');
+const { signingSecret } = require('../utils/signingSecret');
 const UserRepo = require('../models/userRepo');
 const ApplicantRepo = require('../models/applicantRepo');
 
 // Pin the algorithm so a token can only be validated as HS256 (defense-in-depth
 // against algorithm-confusion if an asymmetric key is ever introduced).
-const verifyToken = (token) => jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
+const verifyToken = (token) => jwt.verify(token, signingSecret(), { algorithms: ['HS256'] });
 
 // Session revocation: a token minted BEFORE the account's last password change is
 // no longer valid (changing/resetting a password logs out other sessions). 1s of

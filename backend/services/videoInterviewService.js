@@ -13,6 +13,7 @@ const Repo = require('../models/videoInterviewRepo');
 const Storage = require('./interviewStorage');
 const InterviewAi = require('./interviewAi');
 const WhatsApp = require('./whatsappService');
+const ContactGuard = require('./contactGuard');
 const EmailService = require('./emailService');
 const { _appBaseUrl: appBaseUrl } = require('./leadIngestion');
 const { normalizeConfig, createToken, summarizeIntegrity } = require('../utils/interviewRules');
@@ -71,7 +72,7 @@ async function inviteTop(job, count, actor) {
     const already = await Repo.candidateIdsWithInterview(job._id, data.map((c) => c._id));
     for (const c of data) {
       if (invited >= count) break;
-      if (already.has(c._id) || c.withdrawnAt || CLOSED_STATUSES.includes(c.status)) continue;
+      if (already.has(c._id) || c.analysisStatus === 'needs_review' || c.withdrawnAt || CLOSED_STATUSES.includes(c.status)) continue;
       if (await invite(c, actor)) invited += 1;
     }
     if (data.length < pageSize) break;
@@ -110,13 +111,19 @@ async function sendInvite(row) {
   }
 
   const link = linkFor(row);
+  // The link lets its holder take the interview, so it never goes to a contact
+  // that is also on someone else's record. The recruiter can share it by hand.
+  const [reason] = await ContactGuard.review([candidate]);
+  const held = { sent: false, error: `${ContactGuard.REASONS[reason]} Check who it belongs to, then copy the link.` };
   const [whatsapp, email] = await Promise.all([
-    WhatsApp.sendInterviewInvite(settings, { toPhone: candidate.phone, name: candidate.name, jobTitle: job.title, link }),
-    EmailService.sendVideoInterviewInvite(candidate, { jobTitle: job.title, link, questionCount: questions.length, expiryDays: config.expiryDays }),
+    reason ? held
+      : WhatsApp.sendInterviewInvite(settings, { toPhone: candidate.phone, name: candidate.name, jobTitle: job.title, link }),
+    ['shared_email', 'repeated_id', 'repeat_account', 'unchecked'].includes(reason) ? held
+      : EmailService.sendVideoInterviewInvite(candidate, { jobTitle: job.title, link, questionCount: questions.length, expiryDays: config.expiryDays }),
   ]);
   const channels = [whatsapp.sent && 'whatsapp', email.sent && 'email'].filter(Boolean);
   const errors = [whatsapp.error && `WhatsApp: ${whatsapp.error}`, email.error && `Email: ${email.error}`].filter(Boolean);
-  if (!channels.length && errors.length && row.attempts < MAX_ATTEMPTS) return retryLater(row, errors.join(' · '));
+  if (!channels.length && errors.length && !reason && row.attempts < MAX_ATTEMPTS) return retryLater(row, errors.join(' · '));
 
   // With no working channel the link is still valid; the recruiter is told to
   // copy and share it by hand.
@@ -167,6 +174,15 @@ async function handleEvaluation(row, { shouldStop, hardStopAt = Date.now() + 15 
     const outcome = await withTimeout(evaluateInterview(row, { shouldStop }), hardStopAt - Date.now(), 'Scoring took too long.');
     if (outcome === 'paused') await Repo.update(row.id, { locked_at: null, attempts: 0 }, { status: 'submitted' });
   } catch (err) {
+    if (err.code === 'AI_BUDGET') {
+      // Nothing is wrong with the interview: everything is kept, and scoring
+      // carries on later without using up an attempt.
+      await Repo.update(row.id, {
+        locked_at: null, attempts: Math.max(row.attempts - 1, 0), next_attempt_at: err.retryAt,
+        last_error: `Waiting to be scored. ${err.message} The recordings can be watched now.`,
+      }, { status: 'submitted' });
+      return;
+    }
     console.error('[interview] scoring failed for', row.id, '-', err.message);
     if (row.attempts < MAX_ATTEMPTS) await retryLater(row, err.message);
     else await Repo.update(row.id, { status: 'failed', locked_at: null, last_error: String(err.message).slice(0, 500) }, { status: 'submitted' });

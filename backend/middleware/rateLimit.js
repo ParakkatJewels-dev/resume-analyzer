@@ -39,8 +39,8 @@ const accountLimiter = rateLimit({
 });
 
 // Sustained cap on public résumé submissions per IP. Generous because applicants
-// from the SAME branch/office share one public IP (NAT). The real per-person
-// guard is the duplicate check (existsForJobEmail).
+// from the SAME branch/office share one public IP (NAT). The daily limits in
+// publicController.js are kept in the database, so they hold across servers.
 const applyLimiter = rateLimit({
   windowMs: 60 * 60 * 1000, // 1 hour
   limit: 120,

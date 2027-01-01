@@ -1,4 +1,5 @@
 const jwt = require('jsonwebtoken');
+const { signingSecret } = require('../utils/signingSecret');
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const UserRepo = require('../models/userRepo');
@@ -12,7 +13,7 @@ const DUMMY_HASH = bcrypt.hashSync('timing-equalizer-not-a-real-password', 12);
 
 // Generate JWT token
 const generateToken = (id) => {
-  return jwt.sign({ id }, process.env.JWT_SECRET, {
+  return jwt.sign({ id }, signingSecret(), {
     expiresIn: '30d',
   });
 };
@@ -20,7 +21,7 @@ const generateToken = (id) => {
 // Applicant tokens carry `typ:'applicant'` so they can NEVER satisfy a recruiter
 // route (protect rejects them; only protectApplicant accepts them).
 const generateApplicantToken = (id) =>
-  jwt.sign({ id, typ: 'applicant' }, process.env.JWT_SECRET, { expiresIn: '30d' });
+  jwt.sign({ id, typ: 'applicant' }, signingSecret(), { expiresIn: '30d' });
 
 // Public app (frontend) base URL, used in emailed links.
 const appBaseUrl = () => {

@@ -152,11 +152,14 @@ const JobRepo = {
     return toApi(updated);
   },
 
-  async remove(id) {
-    // candidates rows cascade-delete via the job_id foreign key.
-    const { error } = await getClient().from(TABLE).delete().eq('id', id);
+  // Delete the job and everyone in it, in one database step. Returns null when it
+  // doesn't exist, else { candidates, resumeUrls }. Use services/jobDeletion.js.
+  async removeWithCandidates(id) {
+    const { data, error } = await getClient().rpc('delete_job', { p_id: id });
     if (error) throw error;
-    return true;
+    if (data === null) return null;
+    if (!Array.isArray(data?.resume_urls)) throw new Error('The job deletion returned no result');
+    return { candidates: data.candidates, resumeUrls: data.resume_urls };
   },
 
   async count({ status } = {}) {
@@ -296,9 +299,10 @@ const JobRepo = {
   async seenSheetRows(jobId, keys) {
     const seen = new Set();
     for (let i = 0; i < keys.length; i += 200) {
-      const { data, error } = await getClient().from('sheet_lead_ledger').select('row_key')
+      const { data, count, error } = await getClient().from('sheet_lead_ledger').select('row_key', { count: 'exact' })
         .eq('job_id', jobId).in('row_key', keys.slice(i, i + 200));
       if (error) throw error;
+      if (!Array.isArray(data) || data.length !== count) throw new Error('The list of imported rows was incomplete');
       data.forEach((r) => seen.add(r.row_key));
     }
     return seen;

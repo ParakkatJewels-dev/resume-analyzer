@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import api from '../services/api';
+import { candidatesCsv } from '../utils/candidatesCsv';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useLiveRefresh } from '../hooks/useLiveRefresh';
@@ -43,6 +44,8 @@ const Candidates = () => {
   const [minScore, setMinScore] = useState('');
   const [selectedSkill, setSelectedSkill] = useState('');
   const [selectedVerdict, setSelectedVerdict] = useState(''); // AI screening verdict (server-side)
+  const [needsReview, setNeedsReview] = useState(false); // only files held for a person to check
+  const [reviewCount, setReviewCount] = useState(0);
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0); // total matches across all pages (from server)
   const [distanceSort, setDistanceSort] = useState(''); // '' | 'nearest' | 'farthest'
@@ -92,6 +95,7 @@ const Candidates = () => {
         queryParams.append('sort', distanceSort === 'nearest' ? 'distance_nearest' : 'distance_farthest');
         if (radiusKm) queryParams.append('radiusKm', radiusKm);
       }
+      if (needsReview) queryParams.append('needsReview', '1');
       queryParams.append('page', String(page));
       queryParams.append('pageSize', String(PAGE_SIZE));
 
@@ -102,6 +106,7 @@ const Candidates = () => {
         // that would only reorder within a page.
         setCandidates(res.data.data);
         setTotal(res.data.total ?? res.data.data.length);
+        setReviewCount(res.data.needsReview || 0);
         setDistanceInfo(res.data.distance || null);
       }
     } catch (err) {
@@ -122,13 +127,13 @@ const Candidates = () => {
   useEffect(() => {
     setPage(1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [search, selectedJobId, selectedStatus, minScore, selectedSkill, selectedVerdict, distanceSort, radiusKm]);
+  }, [search, selectedJobId, selectedStatus, minScore, selectedSkill, selectedVerdict, distanceSort, radiusKm, needsReview]);
 
   // Fetch whenever the page or any (server-side) filter/sort changes.
   useEffect(() => {
     fetchCandidates();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, search, selectedJobId, selectedStatus, minScore, selectedSkill, selectedVerdict, distanceSort, radiusKm]);
+  }, [page, search, selectedJobId, selectedStatus, minScore, selectedSkill, selectedVerdict, distanceSort, radiusKm, needsReview]);
 
   const toggleSelectCandidate = (id) => {
     setSelectedCandidateIds((prev) =>
@@ -225,6 +230,7 @@ const Candidates = () => {
       if (minScore) qp.append('minScore', minScore);
       if (selectedSkill) qp.append('skill', selectedSkill);
       if (selectedVerdict) qp.append('verdict', selectedVerdict);
+      if (needsReview) qp.append('needsReview', '1');
       qp.append('page', '1');
       qp.append('pageSize', '500');
       const res = await api.get(`/candidates?${qp.toString()}`);
@@ -242,32 +248,7 @@ const Candidates = () => {
   };
 
   const exportRowsToCsv = (list) => {
-    const headers = ['Name', 'Email', 'Phone', 'Location', 'Salary Expectation', 'Target Role', 'Department', 'Status', 'AI Verdict', 'Overall Score', 'Match %', 'Skills', 'Applied'];
-    const esc = (v) => {
-      const s = String(v ?? '');
-      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-    };
-    const rows = list.map((c) =>
-      [
-        c.name,
-        c.email,
-        c.phone || '',
-        c.currentLocation || '',
-        c.salaryExpectation || '',
-        c.jobId?.title || '',
-        c.jobId?.department || '',
-        c.status,
-        c.aiAnalysis?.screeningVerdict || '',
-        c.aiAnalysis?.overallScore ?? '',
-        c.aiAnalysis?.matchPercentage ?? '',
-        (c.skills || []).join('; '),
-        c.createdAt ? new Date(c.createdAt).toLocaleDateString() : '',
-      ]
-        .map(esc)
-        .join(',')
-    );
-    // Prepend a BOM so Excel reads UTF-8 correctly.
-    const csv = '﻿' + [headers.join(','), ...rows].join('\n');
+    const csv = candidatesCsv(list);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -295,6 +276,17 @@ const Candidates = () => {
             <Trash2 size={15} />
             <span>Trash</span>
           </Link>
+          {(reviewCount > 0 || needsReview) && (
+            <button
+              onClick={() => setNeedsReview((on) => !on)}
+              aria-pressed={needsReview}
+              title="Files the automatic check could not accept. Nobody here has been rejected."
+              className="flex items-center justify-center space-x-1.5 px-4 py-2.5 border border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400 rounded-xl text-xs font-semibold transition w-full sm:w-auto"
+            >
+              <AlertTriangle size={15} />
+              <span>{needsReview ? 'Show all candidates' : `To review (${reviewCount})`}</span>
+            </button>
+          )}
           <button
             onClick={exportCsv}
             disabled={!candidates.length || exporting}
@@ -563,7 +555,7 @@ const Candidates = () => {
                             )}
                             {cand.isDuplicate && (
                               <span
-                                title={`Duplicate — this person has ${cand.duplicateCount} applications for this same job`}
+                                title={`Possible duplicate: this email is on ${cand.duplicateCount} applications for this job. They may be different people.`}
                                 className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-600 border border-amber-500/20 text-[8.5px] font-bold uppercase"
                               >
                                 <Copy size={9} /> Dup
@@ -571,7 +563,7 @@ const Candidates = () => {
                             )}
                             {cand.otherApplications?.length > 0 && (
                               <span
-                                title={`Also applied for: ${cand.otherApplications.map((o) => o.title).join(', ')}`}
+                                title={`This email is also on applications for: ${cand.otherApplications.map((o) => o.title).join(', ')}`}
                                 className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-brand-500/10 text-brand-600 border border-brand-500/20 text-[8.5px] font-bold"
                               >
                                 <ArrowRightLeft size={9} />
@@ -601,9 +593,9 @@ const Candidates = () => {
                               <span title={cand.analysisError} className="inline-flex items-center gap-0.5 text-[8.5px] font-bold px-1.5 py-0.5 rounded bg-rose-500/10 text-rose-600 border border-rose-500/20">
                                 <AlertTriangle size={9} /> Analysis failed
                               </span>
-                            ) : cand.analysisStatus === 'rejected' ? (
+                            ) : cand.analysisStatus === 'needs_review' ? (
                               <span title={cand.analysisError} className="inline-flex items-center gap-0.5 text-[8.5px] font-bold px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20">
-                                <AlertTriangle size={9} /> Rejected
+                                <AlertTriangle size={9} /> Needs review
                               </span>
                             ) : cand.aiAnalysis?.screeningVerdict && (
                               <span className={`text-[8.5px] font-bold px-1.5 py-0.5 rounded ${verdictBadge(cand.aiAnalysis.screeningVerdict)}`}>

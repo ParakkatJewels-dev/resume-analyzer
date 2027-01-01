@@ -96,7 +96,7 @@ export const UploadProvider = ({ children }) => {
       try {
         const res = await api.get(`/candidates/${candidateId}`);
         const c = res.data?.data;
-        if (['completed', 'failed', 'rejected'].includes(c?.analysisStatus)) return c;
+        if (['completed', 'failed', 'needs_review'].includes(c?.analysisStatus)) return c;
       } catch (_) { /* transient — keep polling */ }
     }
     return null;
@@ -116,8 +116,8 @@ export const UploadProvider = ({ children }) => {
       });
     } else if (finalC?.analysisStatus === 'failed') {
       setItemStatus(key, { progress: 100, state: 'error', message: finalC.analysisError || 'AI analysis failed.', candidateId });
-    } else if (finalC?.analysisStatus === 'rejected') {
-      setItemStatus(key, { progress: 100, state: 'error', message: finalC.analysisError || 'Rejected — not a valid résumé.', candidateId });
+    } else if (finalC?.analysisStatus === 'needs_review') {
+      setItemStatus(key, { progress: 100, state: 'error', message: finalC.analysisError || 'Needs review: this may not be a résumé.', candidateId });
     } else {
       // Timed out locally — it will still finish server-side and show in Candidates.
       setItemStatus(key, {

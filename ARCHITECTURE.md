@@ -63,8 +63,12 @@ These are **flags for a person to review**. They never change the score or rejec
 
 **Scheduled runs may overlap safely.** Interviews are leased row by row, each Google Sheet is locked while one run reads it, and the database rejects a Meta lead that was already stored. Each run stops starting work well before Vercel's 300-second limit. A stuck AI call is cut off and counts as a failed attempt.
 
+**Deleting files and accounts.** Files live outside the database, so `release_resume_file()` retires a file's name before it is deleted, and a trigger refuses any row that points at a retired name. `delete_portal_account()` locks the account before checking for linked applications. If either can't run, the file or account is kept. `delete_job()` returns every file it orphaned, so each is removed or reported.
+
 Other known limits:
 
-- Rate limits are held in memory per API instance. Use a shared store for exact limits.
+- Per-network rate limits are held in memory per API instance. Use a shared store for exact limits.
+- Daily limits are counted atomically in the database (`take_daily_slot()`) and reset at midnight UTC: 15 applications per account or guest email are analysed automatically, up to 60 are saved, and the rest are asked to return the next day. New emails or accounts get new allowances, so `AI_DAILY_REQUEST_LIMIT` (default 500) caps all AI requests together, retries included. It caps requests, not money. When it is reached or can't be read, CVs are held for review.
+- A matching email, phone or account never refuses or merges an application. It is saved with `contact_hold` until a recruiter checks it.
 - A WhatsApp send counts as sent when Meta accepts it. Later delivery failures are not tracked.
 - Recordings are about 3.5 MB a minute, and 25 MB at most. They follow the candidate retention setting.

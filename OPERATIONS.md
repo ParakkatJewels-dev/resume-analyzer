@@ -87,7 +87,8 @@ behind one NAT isn't locked out. The store is in-memory (per-instance).
 Retention is **off by default**, so candidate rows (and résumé files) accumulate
 unbounded — the main driver of DB size at 50 branches.
 - [ ] Set **Settings → Data & Privacy → retention days** to a sane window (e.g.
-      365) so old, non-hired candidates + their résumés are auto-purged.
+      365) so old, non-hired candidates + their résumés are auto-purged. Held files and
+      unclear contacts are kept until a recruiter checks them.
 
 ### 8. JWT lifetime _(hardening shipped)_
 Access tokens last 30 days. Deleting a user or changing their role takes effect

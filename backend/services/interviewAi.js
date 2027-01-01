@@ -1,6 +1,6 @@
 // AI work for video interviews: write the questions, transcribe the answers and
 // score them. Reuses AIService for provider selection, retries and errors.
-const axios = require('axios');
+const AiBudget = require('./aiBudget');
 const AIService = require('./aiService');
 const withTimeout = require('../utils/withTimeout');
 const { sanitizeUntrustedText } = require('../utils/promptSafety');
@@ -69,13 +69,13 @@ async function transcribe(settings, { buffer, mime }) {
         const form = new FormData();
         form.append('model', model);
         form.append('file', new Blob([buffer], { type: mime }), mime === 'video/mp4' ? 'answer.mp4' : 'answer.webm');
-        return axios.post('https://api.openai.com/v1/audio/transcriptions', form, {
+        return AiBudget.post('https://api.openai.com/v1/audio/transcriptions', form, {
           headers: { Authorization: `Bearer ${apiKey}` }, timeout: 180000,
         });
       });
       return String(data.text || '').trim();
     }
-    const { data } = await AIService.withRetry(() => axios.post(
+    const { data } = await AIService.withRetry(() => AiBudget.post(
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
       {
         contents: [{ parts: [

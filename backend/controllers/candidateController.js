@@ -13,6 +13,11 @@ const EmbeddingService = require('../services/embeddingService');
 const WhatsApp = require('../services/whatsappService');
 const LeadIngestion = require('../services/leadIngestion');
 const BulkResumeRequests = require('../services/bulkResumeRequests');
+const ContactGuard = require('../services/contactGuard');
+const PersonErasure = require('../services/personErasure');
+const ResumeFiles = require('../services/resumeFiles');
+const submissionKey = require('../utils/submissionKey');
+const { failedDelete } = require('../utils/dbOutcome');
 const { getOrCompute } = require('../utils/ttlCache');
 const { geocodeOne, peek, warm, distanceKm } = require('../utils/geocode');
 
@@ -108,13 +113,14 @@ exports.createManualCandidate = async (req, res) => {
     }
 
     const cleanEmail = String(email).trim().toLowerCase();
-    try {
-      if (await CandidateRepo.existsForJobEmail(job._id, cleanEmail)) {
-        return res.status(409).json({ success: false, code: 'ALREADY_EXISTS', message: 'A candidate with this email already exists for this job.' });
-      }
-    } catch (dupErr) {
-      console.error('Manual add dedup check failed:', dupErr.message);
-    }
+    // Sent twice (a double click or a lost reply): open the one already saved.
+    const key = submissionKey('manual', req.user.id, req.body);
+    const sendSaved = async () => {
+      const row = await CandidateRepo.findByLeadMetaId(key);
+      if (!row) return res.status(409).json({ success: false, message: 'This was already submitted. Check the candidate list.' });
+      return res.status(200).json({ success: true, message: 'This candidate was already added.', data: await CandidateRepo.findByIdApi(row._id || row.id) });
+    };
+    if (key && (await CandidateRepo.knownLeadMetaIds([key])).has(key)) return await sendSaved();
 
     const skillsArr = Array.isArray(skills)
       ? skills.map((s) => String(s).trim()).filter(Boolean)
@@ -123,26 +129,36 @@ exports.createManualCandidate = async (req, res) => {
     const VALID = ['Applied', 'Screening', 'Shortlisted', 'Interview', 'Technical Round', 'HR Round', 'Offer', 'Hired', 'Rejected'];
     const initialStatus = VALID.includes(status) ? status : 'Applied';
 
-    const candidate = await CandidateRepo.create({
-      name: name.trim(),
-      email: cleanEmail,
-      phone: (phone || '').trim(),
-      currentLocation: (currentLocation || '').trim(),
-      salaryExpectation: (salaryExpectation || '').trim(),
-      skills: skillsArr,
-      githubUrl: (githubUrl || '').trim(),
-      linkedInUrl: (linkedInUrl || '').trim(),
-      portfolioUrl: (portfolioUrl || '').trim(),
-      resumeUrl: null, // manually entered — no résumé on file
-      jobId: job._id,
-      status: initialStatus,
-      source: 'Manual',
-      analysisStatus: 'completed', // nothing to analyze
-      aiAnalysis: summary && String(summary).trim() ? { careerSummary: String(summary).trim() } : {},
-    });
+    let candidate;
+    try {
+      candidate = await CandidateRepo.create({
+        name: name.trim(),
+        email: cleanEmail,
+        phone: (phone || '').trim(),
+        currentLocation: (currentLocation || '').trim(),
+        salaryExpectation: (salaryExpectation || '').trim(),
+        skills: skillsArr,
+        githubUrl: (githubUrl || '').trim(),
+        linkedInUrl: (linkedInUrl || '').trim(),
+        portfolioUrl: (portfolioUrl || '').trim(),
+        resumeUrl: null, // manually entered — no résumé on file
+        jobId: job._id,
+        status: initialStatus,
+        source: 'Manual',
+        analysisStatus: 'completed', // nothing to analyze
+        leadMetaId: key || undefined,
+        contactHold: 'unchecked', // until compared with the other records below
+        aiAnalysis: summary && String(summary).trim() ? { careerSummary: String(summary).trim() } : {},
+      });
+    } catch (err) {
+      if (err.code === '23505' && key) return await sendSaved();
+      throw err;
+    }
+    // Another record may share this email or phone. Both are kept.
+    const hold = await ContactGuard.settleHold(candidate);
 
     AuditRepo.log(req.user, 'candidate.create_manual', { entityType: 'candidate', entityId: candidate._id, summary: `Manually added candidate ${candidate.name}` });
-    return res.status(201).json({ success: true, message: 'Candidate added.', data: candidate });
+    return res.status(201).json({ success: true, message: hold ? `Candidate added, and held for a check. ${ContactGuard.REASONS[hold]}` : 'Candidate added.', data: { ...candidate, contactHold: hold || null } });
   } catch (error) {
     console.error('Manual candidate create error:', error);
     return res.status(500).json({ success: false, message: 'Server error adding candidate' });
@@ -157,6 +173,7 @@ const deriveLeadStatus = (r) => {
   if (!r.hasResume) return r.resumeRequestedAt ? 'awaiting' : 'no_request';
   if (r.analysisStatus === 'pending' || r.analysisStatus === 'processing') return 'analyzing';
   if (r.analysisStatus === 'failed') return 'failed';
+  if (r.analysisStatus === 'needs_review') return 'needs_review';
   return 'analyzed';
 };
 
@@ -170,7 +187,8 @@ exports.getLeads = async (req, res) => {
       CandidateRepo.listLeadsPaged({ jobId, source, leadStatus: status, search, page, pageSize }),
       CandidateRepo.leadStats(jobId),
     ]);
-    const data = pageRes.rows.map((r) => ({ ...r, leadStatus: deriveLeadStatus(r) }));
+    const reasons = await ContactGuard.review(pageRes.rows);
+    const data = pageRes.rows.map((r, i) => ({ ...r, leadStatus: deriveLeadStatus(r), reviewReason: ContactGuard.REASONS[reasons[i]] || '' }));
     return res.json({
       success: true,
       count: data.length,
@@ -200,6 +218,11 @@ exports.resendResumeRequest = async (req, res) => {
     if (!WhatsApp.isConfigured(settings)) {
       return res.status(400).json({ success: false, message: 'WhatsApp isn’t configured yet (Settings → Integrations).' });
     }
+    // Unclear whose number this is: a recruiter must say they have checked.
+    const [reason] = await ContactGuard.review([lead]);
+    if (reason && req.body?.confirmed !== true) {
+      return res.status(409).json({ success: false, needsConfirmation: true, message: `${ContactGuard.REASONS[reason]} Check who it belongs to before sending.` });
+    }
     let jobTitle = 'the role';
     try { const job = await JobRepo.findById(lead.jobId); if (job) jobTitle = job.title; } catch (_) { /* non-fatal */ }
 
@@ -211,7 +234,7 @@ exports.resendResumeRequest = async (req, res) => {
     await CandidateRepo.markResumeRequested(lead._id).catch(() => {});
     AuditRepo.log(req.user, 'lead.resend_request', {
       entityType: 'candidate', entityId: lead._id,
-      summary: `Re-sent résumé request to ${lead.name || 'lead'}`,
+      summary: `Re-sent résumé request to ${lead.name || 'lead'}${reason ? ' after checking a shared or incomplete contact' : ''}`,
     });
     return res.json({ success: true, message: 'Résumé request sent.' });
   } catch (error) {
@@ -232,7 +255,7 @@ exports.sendLeadRequests = async (req, res) => {
     }
     const queued = await BulkResumeRequests.start(jobId, req.user);
     if (!queued) return res.json({ success: true, queued, message: 'No leads are awaiting a résumé request.' });
-    return res.json({ success: true, queued, message: `Sending résumé requests to ${queued} lead(s) in the background. Refresh in a moment to see progress.` });
+    return res.json({ success: true, queued, message: `Sending résumé requests for ${queued} lead(s) in the background. Leads with a shared or incomplete contact are skipped for you to check. Refresh in a moment to see progress.` });
   } catch (error) {
     console.error('Bulk send error:', error);
     return res.status(500).json({ success: false, message: 'Server error sending requests.' });
@@ -262,18 +285,24 @@ exports.getCandidates = async (req, res) => {
 
     // Distance sort/radius filter — reference is the SELECTED JOB's location, and
     // ranking must span the WHOLE matching set, so it takes a dedicated path.
-    if (sort === 'distance_nearest' || sort === 'distance_farthest') {
+    if (req.query.needsReview !== '1' && (sort === 'distance_nearest' || sort === 'distance_farthest')) {
       return await getCandidatesByDistance(res, { filters, sort, radiusKm, page, pageSize });
     }
 
     // SQL-side filtered pagination — never loads the whole table into memory.
-    const result = await CandidateRepo.listApiPaged({ ...filters, page, pageSize });
+    const [result, needsReview] = await Promise.all([
+      req.query.needsReview === '1'
+        ? CandidateRepo.listNeedsReview({ jobId, status, search, page, pageSize })
+        : CandidateRepo.listApiPaged({ ...filters, page, pageSize }),
+      CandidateRepo.countNeedsReview(jobId),
+    ]);
     return res.json({
       success: true,
       count: result.rows.length,
       total: result.total,
       page: result.page,
       pageSize: result.pageSize,
+      needsReview, // files waiting for a person, whatever the other filters hide
       data: result.rows,
     });
   } catch (error) {
@@ -767,7 +796,14 @@ exports.reanalyzeCandidate = async (req, res) => {
     // details) and the UI polls the 'pending' → 'completed' transition to show
     // progress. Works for manual entries too (they get AI-screened from their
     // details), so no résumé-required restriction here.
-    const updated = await CandidateRepo.requeueForAnalysis(req.params.id);
+    // A held file is analysed only when a recruiter says they have checked it.
+    const held = candidate.analysis_status === CandidateRepo.HELD;
+    if (held && req.body?.confirmed !== true) {
+      return res.status(409).json({ success: false, needsConfirmation: true, message: `${candidate.analysis_error || 'This file may not be a résumé/CV.'} Open the file and check it before analysing it.` });
+    }
+    const updated = await CandidateRepo.requeueForAnalysis(req.params.id, { reviewed: held });
+    if (!updated) return res.status(409).json({ success: false, message: 'This application changed in the meantime. Refresh and try again.' });
+    if (held) AuditRepo.log(req.user, 'candidate.file_checked', { entityType: 'candidate', entityId: req.params.id, summary: 'Checked a held file and sent it for analysis' });
     return res.json({
       success: true,
       data: updated,
@@ -776,6 +812,27 @@ exports.reanalyzeCandidate = async (req, res) => {
   } catch (error) {
     console.error('Re-analyze error:', error);
     return res.status(500).json({ success: false, message: 'Server error re-analyzing candidate' });
+  }
+};
+
+// @desc    A recruiter confirms they checked whose record this is
+// @route   POST /api/candidates/:id/contact-checked
+// @access  Private (Admin, Recruiter)
+// Ends the hold, so automatic retention applies again. It links nothing, and a
+// contact that is still shared is still never messaged automatically.
+exports.markContactChecked = async (req, res) => {
+  try {
+    if (req.body?.confirmed !== true) {
+      return res.status(409).json({ success: false, needsConfirmation: true, message: 'Check whose record this is first.' });
+    }
+    if (!(await CandidateRepo.markContactChecked(req.params.id))) {
+      return res.status(404).json({ success: false, message: 'Candidate not found' });
+    }
+    AuditRepo.log(req.user, 'candidate.contact_checked', { entityType: 'candidate', entityId: req.params.id, summary: 'Checked whose record this is' });
+    return res.json({ success: true, message: 'Marked as checked.' });
+  } catch (error) {
+    console.error('Contact check error:', error);
+    return res.status(500).json({ success: false, message: 'Server error saving the check' });
   }
 };
 
@@ -862,17 +919,17 @@ exports.permanentDeleteCandidate = async (req, res) => {
     if (!removed) {
       return res.status(404).json({ success: false, message: 'Candidate not found' });
     }
-    await StorageService.deleteResume(removed.resumeUrl);
-    AuditRepo.log(req.user, 'candidate.delete_permanent', { entityType: 'candidate', entityId: removed._id, summary: `Permanently deleted candidate ${removed._id}` });
-    return res.json({ success: true, message: 'Candidate permanently deleted.', data: { _id: removed._id } });
+    const files = await ResumeFiles.removeUnused([removed.resumeUrl]);
+    AuditRepo.log(req.user, 'candidate.delete_permanent', { entityType: 'candidate', entityId: removed._id, summary: `Permanently deleted candidate ${removed._id}${files.failed.length ? `; file left in storage: ${files.failed.join(', ')}` : ''}` });
+    return res.json({ success: true, message: `Candidate permanently deleted.${files.failed.length ? ' Their résumé file could not be removed from storage.' : ''}`, data: { _id: removed._id } });
   } catch (error) {
     console.error('Permanent delete error:', error);
-    return res.status(500).json({ success: false, message: 'Server error deleting candidate' });
+    return res.status(500).json({ success: false, message: failedDelete(error, 'this candidate') });
   }
 };
 
-// @desc    GDPR erasure — delete the WHOLE person: their portal account + every
-//          application (candidate row) with their email + all résumé files.
+// @desc    GDPR erasure — delete this application, any others proven to be the same
+//          person's, and their portal account. See services/personErasure.js.
 // @route   DELETE /api/candidates/:id/person
 // @access  Private (Admin, Recruiter)
 exports.deletePerson = async (req, res) => {
@@ -881,37 +938,19 @@ exports.deletePerson = async (req, res) => {
     if (!cand) {
       return res.status(404).json({ success: false, message: 'Candidate not found' });
     }
-    const email = String(cand.email || '').toLowerCase();
-    if (!email) {
-      return res.status(400).json({ success: false, message: 'This candidate has no email to identify the person.' });
-    }
-
-    // 1. Delete every application for this email + their résumé files.
-    const removedCandidates = await CandidateRepo.hardDeleteAllForEmail(email);
-    for (const r of removedCandidates) await StorageService.deleteResume(r.resumeUrl).catch(() => {});
-
-    // 2. Delete the portal account + its saved primary résumé, if any.
-    let account = null;
-    try {
-      account = await ApplicantRepo.deleteByEmail(email);
-      if (account?.resumeUrl) await StorageService.deleteResume(account.resumeUrl).catch(() => {});
-    } catch (accErr) {
-      console.error('GDPR account delete failed:', accErr.message);
-    }
-
-    AuditRepo.log(req.user, 'candidate.delete_person', {
-      entityType: 'candidate',
-      entityId: req.params.id,
-      summary: `GDPR erase: ${email} — ${removedCandidates.length} application(s)${account ? ' + portal account' : ''}`,
+    const result = await PersonErasure.erase({
+      candidateId: cand.id, email: cand.email, name: cand.name,
+      applicantId: cand.applicant_id, linkedAt: cand.applicant_linked_at,
     });
+    const message = PersonErasure.describe(result);
+    AuditRepo.log(req.user, 'candidate.delete_person', { entityType: 'candidate', entityId: req.params.id, summary: `GDPR erase: ${message}` });
     return res.json({
-      success: true,
-      message: `Erased all data for ${email}: ${removedCandidates.length} application(s)${account ? ' and their portal account' : ''}.`,
-      data: { email, applicationsDeleted: removedCandidates.length, accountDeleted: Boolean(account) },
+      success: true, message,
+      data: { complete: result.complete, applicationsDeleted: result.deleted, recordsKept: result.kept, accountDeleted: result.account === 'deleted' },
     });
   } catch (error) {
     console.error('GDPR delete person error:', error);
-    return res.status(500).json({ success: false, message: 'Server error deleting person' });
+    return res.status(500).json({ success: false, message: 'Nothing was deleted: the related records could not be checked or removed. Please try again.' });
   }
 };
 

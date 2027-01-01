@@ -52,6 +52,7 @@ const requireActive = (req) => {
   if (row.status !== 'in_progress') throw httpError(409, 'This interview is not in progress.');
   if (isOver(row)) throw httpError(410, 'This interview has expired.');
   if (!isOwnSession(req)) throw httpError(409, 'This interview was started on another page.');
+  if (!row.consent_at) throw httpError(403, 'Please agree to the recording first.');
 };
 
 const questionIndex = (req) => {

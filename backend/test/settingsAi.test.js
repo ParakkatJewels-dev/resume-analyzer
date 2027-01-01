@@ -11,11 +11,13 @@ const { updateSettings } = require('../controllers/settingsController');
 const SettingsRepo = require('../models/settingsRepo');
 const AuditRepo = require('../models/auditRepo');
 const AIService = require('../services/aiService');
+const CandidateRepo = require('../models/candidateRepo');
 
 beforeEach((t) => {
   t.mock.method(SettingsRepo, 'get', async () => ({ aiProvider: 'mock', aiModel: '' }));
   t.mock.method(SettingsRepo, 'update', async (patch) => patch);
   t.mock.method(AuditRepo, 'log', async () => {});
+  t.mock.method(CandidateRepo, 'takeDailySlot', async () => 1); // within the daily AI limit
   t.mock.method(axios, 'get', async () => { throw new Error('Expected an authenticated completion'); });
 });
 

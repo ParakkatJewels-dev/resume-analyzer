@@ -7,6 +7,7 @@ const SettingsRepo = require('../models/settingsRepo');
 const AuditRepo = require('../models/auditRepo');
 const WhatsApp = require('./whatsappService');
 const LeadIngestion = require('./leadIngestion');
+const ContactGuard = require('./contactGuard');
 
 // Eight sequential sends with the provider's 15-second timeout fit in a
 // 300-second invocation. The next page is published only after this one finishes.
@@ -27,13 +28,19 @@ async function processPage(batch) {
   const titles = new Map();
   const appBaseUrl = LeadIngestion._appBaseUrl();
   let sent = batch.sent;
-  for (const lead of leads.slice(0, PAGE_SIZE)) {
+  let held = batch.held || 0;
+  const page = leads.slice(0, PAGE_SIZE);
+  for (const lead of page) {
     // A redelivered page can include completed sends from its first attempt.
     // An earlier bulk request can still be re-sent by explicitly starting a new one.
     if (lead.resume_requested_at && Date.parse(lead.resume_requested_at) >= Date.parse(batch.startedAt)) {
       sent++;
       continue;
     }
+    // Checked just before each send: someone else may have applied since. If it
+    // throws, the queue retries the page, skipping those already sent.
+    const [reason] = await ContactGuard.review([{ ...lead, _id: lead.id }]);
+    if (reason) { held++; continue; }
     if (!titles.has(lead.job_id)) {
       try {
         const job = await JobRepo.findById(lead.job_id);
@@ -55,10 +62,10 @@ async function processPage(batch) {
   }
   if (leads.length > PAGE_SIZE) {
     const last = leads[PAGE_SIZE - 1];
-    return { ...batch, sent, page: batch.page + 1, cursor: { createdAt: last.created_at, id: last.id } };
+    return { ...batch, sent, held, page: batch.page + 1, cursor: { createdAt: last.created_at, id: last.id } };
   }
   await AuditRepo.log(batch.actor, 'lead.bulk_request', {
-    eventId: batch.id, entityType: 'settings', summary: `Bulk résumé requests: sent ${sent}/${batch.total}`,
+    eventId: batch.id, entityType: 'settings', summary: `Bulk résumé requests: sent ${sent}/${batch.total}${held ? `, ${held} held for review` : ''}`,
   });
   return null;
 }
@@ -76,7 +83,7 @@ async function start(jobId, actor) {
   const batch = {
     id: randomUUID(), startedAt: new Date().toISOString(), jobId: jobId || null,
     actor: { id: actor.id, name: actor.name, role: actor.role },
-    cursor: null, page: 0, sent: 0,
+    cursor: null, page: 0, sent: 0, held: 0,
   };
   const { count } = await CandidateRepo.listBulkRequestPage(batch, 1, true);
   if (!count) return 0;

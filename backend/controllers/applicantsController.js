@@ -1,6 +1,9 @@
 const crypto = require('crypto');
 const ApplicantRepo = require('../models/applicantRepo');
 const CandidateRepo = require('../models/candidateRepo');
+const PersonErasure = require('../services/personErasure');
+const ResumeFiles = require('../services/resumeFiles');
+const { failedDelete } = require('../utils/dbOutcome');
 const StorageService = require('../services/storageService');
 const EmailService = require('../services/emailService');
 const AuditRepo = require('../models/auditRepo');
@@ -20,15 +23,15 @@ const appBaseUrl = () => {
 exports.listApplicants = async (req, res) => {
   try {
     const applicants = await ApplicantRepo.listAll();
-    let countsByEmail = {};
+    let countsByAccount = {};
     try {
-      countsByEmail = await CandidateRepo.applicationCountsByEmail();
+      countsByAccount = await CandidateRepo.applicationCountsByAccount();
     } catch (countErr) {
       console.error('Application counts failed:', countErr.message);
     }
     const data = applicants.map((a) => ({
       ...a,
-      applications: countsByEmail[String(a.email || '').toLowerCase()] || 0,
+      applications: countsByAccount[a._id] || 0,
     }));
     return res.json({ success: true, count: data.length, data });
   } catch (error) {
@@ -48,15 +51,12 @@ exports.getApplicantDetails = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Portal user not found' });
     }
 
-    // Query candidates table for applications submitted under this account's email.
-    // Case-insensitive (ilike) to match the rest of candidateRepo — recruiter
-    // résumé uploads store the AI-parsed email verbatim, so casing can differ from
-    // the (lowercased) portal account email. Exact-match here would silently drop
-    // those applications and disagree with the list view's lowercased count.
+    // Applications sent from this account. Others that only share its email may be
+    // someone else's, so they are not shown as theirs.
     const { data: apps, error: appsErr } = await getClient()
       .from('candidates')
       .select('id, job_id, status, created_at, ai_analysis')
-      .ilike('email', String(applicant.email || '').toLowerCase())
+      .eq('applicant_id', applicant._id)
       .is('deleted_at', null);
 
     if (appsErr) throw appsErr;
@@ -141,20 +141,21 @@ exports.updateApplicant = async (req, res) => {
 // @access  Private (Admin, Recruiter)
 exports.deleteApplicantAccount = async (req, res) => {
   try {
-    const removed = await ApplicantRepo.deleteById(req.params.id);
-    if (!removed) {
+    const removed = await ApplicantRepo.deleteAccount(req.params.id, { unlink: true });
+    if (removed.status === 'missing') {
       return res.status(404).json({ success: false, message: 'Portal user not found' });
     }
-    if (removed.resumeUrl) await StorageService.deleteResume(removed.resumeUrl).catch(() => {});
-    AuditRepo.log(req.user, 'applicant.delete', { entityType: 'applicant', entityId: req.params.id, summary: `Deleted portal account ${removed.email}` });
-    return res.json({ success: true, message: 'Portal account deleted. Their applications are kept.' });
+    const files = await ResumeFiles.removeUnused([removed.resumeUrl]);
+    const message = `Portal account deleted. ${removed.linked} application(s) were kept and are no longer linked to an account.${files.failed.length ? ` Its résumé file could not be removed from storage: ${files.failed.join(', ')}.` : ''}`;
+    AuditRepo.log(req.user, 'applicant.delete', { entityType: 'applicant', entityId: req.params.id, summary: `${removed.email}: ${message}` });
+    return res.json({ success: true, message });
   } catch (error) {
     console.error('Delete applicant error:', error);
-    return res.status(500).json({ success: false, message: 'Server error deleting portal user' });
+    return res.status(500).json({ success: false, message: failedDelete(error, 'this account') });
   }
 };
 
-// @desc    GDPR erase — delete the account AND every application + all résumés.
+// @desc    GDPR erase — delete the account and the applications proven to be theirs.
 // @route   DELETE /api/applicants/:id/erase
 // @access  Private (Admin, Recruiter)
 exports.erasePerson = async (req, res) => {
@@ -163,22 +164,15 @@ exports.erasePerson = async (req, res) => {
     if (!applicant) {
       return res.status(404).json({ success: false, message: 'Portal user not found' });
     }
-    const email = String(applicant.email || '').toLowerCase();
-    const removedCandidates = await CandidateRepo.hardDeleteAllForEmail(email);
-    for (const r of removedCandidates) await StorageService.deleteResume(r.resumeUrl).catch(() => {});
-    const account = await ApplicantRepo.deleteByEmail(email);
-    if (account?.resumeUrl) await StorageService.deleteResume(account.resumeUrl).catch(() => {});
-    AuditRepo.log(req.user, 'applicant.erase_person', {
-      entityType: 'applicant', entityId: req.params.id,
-      summary: `GDPR erase: ${email} — ${removedCandidates.length} application(s) + account`,
+    const result = await PersonErasure.erase({
+      email: applicant.email, name: applicant.name, applicantId: applicant._id, linkedAt: 'account', accountChosen: true,
     });
-    return res.json({
-      success: true,
-      message: `Erased all data for ${email}: ${removedCandidates.length} application(s) and their portal account.`,
-    });
+    const message = PersonErasure.describe(result);
+    AuditRepo.log(req.user, 'applicant.erase_person', { entityType: 'applicant', entityId: req.params.id, summary: `GDPR erase: ${message}` });
+    return res.json({ success: true, message, data: { complete: result.complete } });
   } catch (error) {
     console.error('Erase applicant person error:', error);
-    return res.status(500).json({ success: false, message: 'Server error erasing portal user' });
+    return res.status(500).json({ success: false, message: 'Nothing was deleted: the related records could not be checked or removed. Please try again.' });
   }
 };
 

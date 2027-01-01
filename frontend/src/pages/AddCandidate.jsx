@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useRef, useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import api from '../services/api';
 import { CITY_SUGGESTIONS } from '../data/cities';
@@ -16,6 +16,7 @@ const AddCandidate = () => {
   const [loadingJobs, setLoadingJobs] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const submissionId = useRef(crypto.randomUUID?.() || ''); // lets the server recognise this same form sent twice
   const [form, setForm] = useState({
     jobId: '', name: '', email: '', phone: '', currentLocation: '', salaryExpectation: '',
     skills: '', linkedInUrl: '', portfolioUrl: '', githubUrl: '', summary: '', status: 'Applied',
@@ -45,7 +46,7 @@ const AddCandidate = () => {
     if (!form.email.includes('@')) { setError('Please enter a valid email address.'); return; }
     setSaving(true);
     try {
-      const res = await api.post('/candidates/manual', form);
+      const res = await api.post('/candidates/manual', { ...form, submissionId: submissionId.current });
       if (res.data.success) navigate(`/candidates/${res.data.data._id}`);
       else setError(res.data.message || 'Could not add candidate.');
     } catch (err) {

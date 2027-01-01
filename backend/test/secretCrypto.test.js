@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 
 // The encryption key is derived lazily from SETTINGS_ENC_KEY (or JWT_SECRET) and
 // memoized on first use, so set it BEFORE requiring the module.
-process.env.SETTINGS_ENC_KEY = 'unit-test-encryption-secret-key';
+process.env.SETTINGS_ENC_KEY = 'unit-only-enc-4Rw8Pz1Xk6Yb3Mt9Lq2Vn7';
 
 const { encrypt, decrypt, isEncrypted } = require('../utils/secretCrypto');
 
@@ -72,13 +72,13 @@ test('KEY ROTATION: a JWT_SECRET-encrypted value survives introducing a distinct
 
   // OLD world: only JWT_SECRET (no dedicated SETTINGS_ENC_KEY).
   delete process.env.SETTINGS_ENC_KEY;
-  process.env.JWT_SECRET = 'legacy-jwt-secret';
+  process.env.JWT_SECRET = 'unit-only-old-5Hs9Dc2Gv7Jn4Wf8Tx1Kr6';
   _resetKeyCache();
   const legacyCipher = encrypt('nvapi-secret'); // encrypted under JWT_SECRET
   assert.equal(decrypt(legacyCipher), 'nvapi-secret');
 
   // Rotate in a DISTINCT SETTINGS_ENC_KEY.
-  process.env.SETTINGS_ENC_KEY = 'brand-new-distinct-enc-key';
+  process.env.SETTINGS_ENC_KEY = 'unit-only-new-3Zp7Bq1Ly6Cm8Rd4Fk9Sg2';
   _resetKeyCache();
   assert.equal(decrypt(legacyCipher), 'nvapi-secret'); // still decrypts via legacy fallback
   assert.equal(needsReencrypt(legacyCipher), true);    // flagged to upgrade

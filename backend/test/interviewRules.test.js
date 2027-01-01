@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 
-process.env.JWT_SECRET = 'interview-test-secret';
+process.env.JWT_SECRET = 'unit-only-7Qm2Vx9Lr4Tz8Kb1Nc6Wd3Hf5Jg0';
 const { normalizeConfig, createToken, tokenId, isCurrentToken, summarizeIntegrity, normalizeEvaluation } = require('../utils/interviewRules');
 
 const ID = '11111111-2222-4333-8444-555555555555';

@@ -4,6 +4,7 @@ const SettingsRepo = require('../models/settingsRepo');
 const ParserService = require('./parserService');
 const AIService = require('./aiService');
 const StorageService = require('./storageService');
+const Retention = require('./retention');
 const EmbeddingService = require('./embeddingService');
 const MetaLeads = require('./metaLeadsService');
 const LeadIngestion = require('./leadIngestion');
@@ -97,6 +98,7 @@ async function processOne(row) {
           });
           console.log('[worker] AI-analyzed manual entry', id);
         } catch (aiErr) {
+          if (aiErr.code === 'AI_BUDGET') throw aiErr;
           // AI failed — keep the deterministic baseline rather than failing the row.
           console.error('[worker] manual AI failed, keeping baseline for', id, '-', aiErr.message);
           await CandidateRepo.markCompleted(id).catch(() => {});
@@ -109,27 +111,27 @@ async function processOne(row) {
         return CandidateRepo.failAnalysis(id, 'Could not read any text from the résumé.');
       }
 
-      // GATE 1: is this actually a résumé/CV? Reject non-résumés (ID cards, random
-      // docs) WITHOUT spending an AI call. The applicant sees the reason in their
-      // portal; recruiters see it flagged.
-      const check = ResumeValidator.validate(text);
+      // GATE 1: does this look like a résumé/CV? If not (ID cards, random docs),
+      // hold it for a recruiter WITHOUT spending an AI call. The checks can be
+      // wrong, so they never reject anyone, and a recruiter's re-run skips them.
+      const reviewed = row.analysis_error === CandidateRepo.REVIEWED;
+      const check = reviewed ? { ok: true } : ResumeValidator.validate(text);
       if (!check.ok) {
-        await CandidateRepo.rejectAsNonResume(id, check.reason, { rejectApplication: row.source === 'Application' });
-        console.log('[worker] rejected non-résumé upload', id, '-', check.category);
+        await CandidateRepo.flagForReview(id, check.reason);
+        console.log('[worker] upload held for review', id, '-', check.category);
         return;
       }
 
       // GATE 2: is the applicant reachable? If the form gave no usable contact
       // (recruiter uploads start with a placeholder) AND the résumé has no email
-      // or phone, reject — there's no way to contact them. (Public applicants
+      // or phone, hold it for a recruiter — there's no way to contact them. (Public applicants
       // always provide a form email, so this only affects contactless uploads.)
-      if (!ResumeValidator.hasUsableContact(row.email, row.phone) && !ResumeValidator.hasContactInfo(text)) {
-        await CandidateRepo.rejectAsNonResume(
+      if (!reviewed && !ResumeValidator.hasUsableContact(row.email, row.phone) && !ResumeValidator.hasContactInfo(text)) {
+        await CandidateRepo.flagForReview(
           id,
-          'No contact details found — the résumé has no email address or phone number, so the applicant cannot be reached.',
-          { rejectApplication: row.source === 'Application' }
+          'No contact details found — the résumé has no email address or phone number, so the applicant cannot be reached.'
         );
-        console.log('[worker] rejected: no contact details', id);
+        console.log('[worker] held for review: no contact details', id);
         return;
       }
 
@@ -173,6 +175,11 @@ async function processOne(row) {
       console.error('[worker] embedding skipped for', id, '-', embErr.message);
     }
   } catch (err) {
+    if (err.code === 'AI_BUDGET') { // kept for a person, who can analyse it later
+      console.log('[worker] held for review, no AI available', id);
+      await CandidateRepo.flagForReview(id, err.message).catch((e) => console.error('[worker] hold failed for', id, '-', e.message));
+      return;
+    }
     console.error('[worker] analysis failed for', id, '-', err.message);
     await CandidateRepo.failAnalysis(id, err.message || 'Analysis failed').catch(() => {});
   }
@@ -244,30 +251,12 @@ async function stop() {
 }
 
 // --- GDPR data retention -----------------------------------------------------
-// Periodically purge candidates older than the configured retention window
-// (Settings → Data & Privacy). Off by default (retentionDays = 0). 'Hired'
-// candidates are always kept. Résumé files are removed too.
+// Off by default (retentionDays = 0), except that old Trash is always emptied.
 const RETENTION_INTERVAL_MS = 6 * 60 * 60 * 1000; // every 6 hours
 
 async function retentionOnce() {
   try {
-    const s = await SettingsRepo.get();
-    const days = s.retentionDays || 0;
-    if (days > 0) {
-      const removed = await CandidateRepo.purgeOlderThan(days);
-      if (removed.length) {
-        console.log(`[retention] purged ${removed.length} candidate(s) older than ${days} days`);
-        for (const r of removed) await StorageService.deleteResume(r.resumeUrl).catch(() => {});
-      }
-    }
-
-    // Auto-empty Trash: permanently purge candidates trashed > 30 days ago
-    // (independent of the configurable retention window).
-    const purgedTrash = await CandidateRepo.purgeTrashedOlderThan(30);
-    if (purgedTrash.length) {
-      console.log(`[retention] emptied ${purgedTrash.length} trashed candidate(s) older than 30 days`);
-      for (const r of purgedTrash) await StorageService.deleteResume(r.resumeUrl).catch(() => {});
-    }
+    await Retention.run((await SettingsRepo.get()).retentionDays || 0);
   } catch (err) {
     console.error('[retention] failed:', err.message);
   }
