@@ -14,7 +14,9 @@ import { Proctor } from '../utils/proctor';
 // Recordings go from the browser straight to storage.
 
 // VP8 first: cheap to encode on low-end phones. Safari only offers MP4.
-const FORMATS = ['video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4'];
+const FORMATS = ['video/webm;codecs=vp8,opus', 'video/webm;codecs=vp9,opus', 'video/webm', 'video/mp4'];
+const SOUND_FORMATS = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'];
+const VIDEO_BEHIND_MS = 3000; // the video stopped this long before the sound did
 const MIN_ANSWER_MS = 3000; // less than this left = time is up
 const STOP_WAIT_MS = 4000; // how long the browser may take to close a recording
 const FIRST_DATA_MS = 3000; // a healthy recorder delivers its first part within this
@@ -78,6 +80,7 @@ const VideoInterview = () => {
   const streamRef = useRef(null);
   const proctorRef = useRef(null);
   const recordingRef = useRef(null); // { stop } while an answer is being recorded
+  const formatRef = useRef(0); // which video format to try first
   const answerRef = useRef(null); // { blob, type, durationMs } kept until it is saved
 
   const load = useCallback(async () => {
@@ -242,31 +245,52 @@ const VideoInterview = () => {
     }
   };
 
-  const record = (attempt = 1) => {
-    const type = FORMATS.find((f) => MediaRecorder.isTypeSupported(f));
-    const recorder = new MediaRecorder(streamRef.current, {
-      ...(type ? { mimeType: type } : {}), videoBitsPerSecond: 400000, audioBitsPerSecond: 64000,
-    });
-    const chunks = [];
-    const began = performance.now();
+  // One recording of some tracks. `last` is when it last delivered anything.
+  const startPart = (tracks, formats, options, onData) => {
+    const type = formats.find((f) => MediaRecorder.isTypeSupported(f));
+    const recorder = new MediaRecorder(new MediaStream(tracks), { ...(type ? { mimeType: type } : {}), ...options });
+    const part = { recorder, chunks: [], last: 0, stopped: false };
     recorder.ondataavailable = (e) => {
-      if (!e.data.size || finished) return;
-      chunks.push(e.data);
-      setLive(true);
+      if (!e.data.size) return;
+      part.chunks.push(e.data);
+      part.last = performance.now();
+      onData();
     };
+    // Storage knows only the two containers; sound alone uses the same ones.
+    part.type = () => ((recorder.mimeType || type || '').includes('mp4') ? 'video/mp4' : 'video/webm');
+    recorder.start(1000);
+    return part;
+  };
+
+  // The video with sound, plus the sound alone as a safety net: on some phones
+  // the video recorder starts but never delivers anything, or stops halfway.
+  const record = (attempt = 1) => {
+    const stream = streamRef.current;
+    const began = performance.now();
     let endedAt = null;
     let waiting = null;
     let finished = false;
+    const onData = () => { if (!finished) setLive(true); };
+    // After a failure, try another video format first.
+    const formats = [...FORMATS.slice(formatRef.current), ...FORMATS];
+    const video = startPart(stream.getTracks(), formats, { videoBitsPerSecond: 400000, audioBitsPerSecond: 64000 }, onData);
+    let sound = null;
+    try { sound = startPart(stream.getAudioTracks(), SOUND_FORMATS, { audioBitsPerSecond: 64000 }, onData); } catch { /* the video alone, then */ }
+    const parts = [video, sound].filter(Boolean);
+
     const finish = () => {
       if (finished) return;
       finished = true;
       clearTimeout(waiting);
       clearTimeout(firstData);
       recordingRef.current = null;
-      const plain = (recorder.mimeType || type || 'video/webm').split(';')[0];
-      const blob = new Blob(chunks, { type: plain });
-      if (blob.size) answerRef.current = { blob, type: plain, durationMs: Math.round((endedAt ?? performance.now()) - began) };
-      if (streamRef.current && (!blob.size || !micWorks(streamRef.current))) { // tell the reviewer why
+      const videoFailed = !video.chunks.length || (sound && sound.last - video.last > VIDEO_BEHIND_MS);
+      const best = videoFailed && sound?.chunks.length ? sound : video;
+      const type = best.type();
+      const blob = new Blob(best.chunks, { type });
+      if (blob.size) answerRef.current = { blob, type, durationMs: Math.round((endedAt ?? performance.now()) - began) };
+      if (videoFailed) formatRef.current = (formatRef.current + 1) % FORMATS.length;
+      if (streamRef.current && (videoFailed || !micWorks(streamRef.current))) { // tell the reviewer why
         proctorRef.current?.add(micWorks(streamRef.current) ? 'camera_lost' : 'mic_lost', 0);
         streamRef.current.getTracks().forEach((t) => t.stop());
         streamRef.current = null; // the next question starts with a new check
@@ -276,6 +300,9 @@ const VideoInterview = () => {
       }
       saveRef.current();
     };
+    const stopParts = () => parts.forEach(({ recorder }) => {
+      try { if (recorder.state !== 'inactive') recorder.stop(); } catch { /* the timeout saves it */ }
+    });
     // A recorder can be paused by the browser, or never confirm that it stopped.
     // The answer is saved from the parts received so far, whatever it does.
     const stop = () => {
@@ -283,27 +310,27 @@ const VideoInterview = () => {
       endedAt = performance.now();
       setFinishing(true);
       waiting = setTimeout(finish, STOP_WAIT_MS);
-      try { if (recorder.state !== 'inactive') recorder.stop(); } catch { /* the timeout saves it */ }
+      stopParts();
     };
-    // Nothing arrives although the recorder claims to run: start again with a
-    // newly opened camera and microphone, and give the lost time back.
+    // Nothing arrives from either recorder: start again with a newly opened
+    // camera and microphone, and give the lost time back.
     const firstData = setTimeout(async () => {
-      if (chunks.length || finished || waiting || attempt > 1) {
-        if (!chunks.length) stop();
-        return;
-      }
+      if (finished || waiting || parts.some((part) => part.chunks.length)) return;
+      if (attempt > 1) { stop(); return; }
       finished = true;
       recordingRef.current = null;
-      try { recorder.stop(); } catch { /* already stopped */ }
+      formatRef.current = (formatRef.current + 1) % FORMATS.length;
+      stopParts();
       try {
         takeStream(await openCamera());
         timing.current.ends += performance.now() - began;
         recordRef.current(attempt + 1);
       } catch { deviceLost('mic_lost'); saveRef.current(); }
     }, FIRST_DATA_MS);
-    recorder.onstop = finish;
-    recorder.onerror = stop;
-    recorder.start(1000);
+    for (const part of parts) {
+      // One of them ending by itself does not end the answer.
+      part.recorder.onstop = () => { part.stopped = true; if (parts.every((x) => x.stopped)) finish(); };
+    }
     recordingRef.current = { stop };
     setFinishing(false);
     setLive(false);
