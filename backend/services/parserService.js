@@ -149,6 +149,8 @@ class ParserService {
     let parser;
     try {
       const { PDFParse } = require('pdf-parse');
+      // Otherwise it looks for a helper file beside itself, which Vercel leaves out.
+      PDFParse.setWorker(require('pdf-parse/worker').getData());
       parser = new PDFParse({ data: buffer });
       // Synthetic page-number footers make a multi-page scan look nonempty.
       const result = await parser.getText({ pageJoiner: '' });
