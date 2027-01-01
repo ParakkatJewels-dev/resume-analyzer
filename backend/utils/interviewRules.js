@@ -8,6 +8,17 @@ const clampInt = (value, min, max, fallback) => {
   return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
 };
 
+// What each spoken answer is marked on. A job sets how much each one counts.
+const SCORING_AREAS = ['relevance', 'evidence', 'knowledge', 'clarity'];
+
+// Importance 0-10 per area. All zero would leave nothing to score, so it means equal.
+function normalizeScoring(raw) {
+  const s = raw && typeof raw === 'object' ? raw : {};
+  const weights = Object.fromEntries(SCORING_AREAS.map((area) => [area, clampInt(s[area], 0, 10, 5)]));
+  if (!SCORING_AREAS.some((area) => weights[area])) SCORING_AREAS.forEach((area) => { weights[area] = 5; });
+  return { ...weights, notes: String(s.notes || '').trim().slice(0, 1000) };
+}
+
 // Coerce a job's interview settings into a complete, bounded shape.
 function normalizeConfig(raw) {
   const c = raw && typeof raw === 'object' ? raw : {};
@@ -21,6 +32,7 @@ function normalizeConfig(raw) {
     prepSeconds: clampInt(c.prepSeconds, 0, 60, 15),
     answerSeconds: clampInt(c.answerSeconds, 30, 180, 90),
     expiryDays: clampInt(c.expiryDays, 1, 30, 5),
+    scoring: normalizeScoring(c.scoring),
   };
 }
 
@@ -85,19 +97,26 @@ function summarizeIntegrity(events, answers = []) {
 }
 
 // --- Scoring -----------------------------------------------------------------
-// The overall score is the plain average over ALL questions (an unanswered one
-// scores 0), computed here so the model cannot pick a total that disagrees with
-// its own per-question marks. An answer lost to a camera or microphone fault is
+// The AI marks each area of an answer. The totals are computed here from the job's
+// own weights, so the model cannot pick a total that disagrees with its marks. The
+// overall score is the plain average over ALL questions (an unanswered one scores 0). An answer lost to a camera or microphone fault is
 // left out: a technical problem says nothing about the person.
-function normalizeEvaluation(raw, questions, transcripts, lost = []) {
+function normalizeEvaluation(raw, questions, transcripts, lost = [], scoring = normalizeScoring()) {
+  const total = SCORING_AREAS.reduce((sum, area) => sum + scoring[area], 0);
   const given = Array.isArray(raw?.answers) ? raw.answers : [];
   const list = (v) => (Array.isArray(v) ? v.map(String).filter(Boolean).slice(0, 6) : []);
   const answers = questions.map((_, index) => {
     if (lost.includes(index)) return { index, score: null, feedback: 'Not recorded because of a camera or microphone problem. Not counted in the score.' };
     if (!transcripts[index]) return { index, score: 0, feedback: 'No spoken answer was recorded.' };
     const found = given.find((a) => Number(a?.index) === index);
-    if (!found || !Number.isFinite(Number(found.score))) throw new Error(`The AI did not score question ${index + 1}.`);
-    return { index, score: clampInt(found.score, 0, 100, 0), feedback: String(found.feedback || '') };
+    const marks = {};
+    for (const area of SCORING_AREAS) {
+      const mark = found?.marks?.[area];
+      if (typeof mark !== 'number' || !Number.isFinite(mark)) throw new Error(`The AI did not score question ${index + 1}.`);
+      marks[area] = clampInt(mark, 0, 100, 0);
+    }
+    const score = Math.round(SCORING_AREAS.reduce((sum, area) => sum + marks[area] * scoring[area], 0) / total);
+    return { index, score, marks, feedback: String(found.feedback || '') };
   });
   const scored = answers.filter((a) => a.score !== null);
   return {
@@ -107,6 +126,8 @@ function normalizeEvaluation(raw, questions, transcripts, lost = []) {
       summary: String(raw?.summary || ''),
       strengths: list(raw?.strengths),
       concerns: list(raw?.concerns),
+      // Kept with the result: the job's settings may change later.
+      weights: Object.fromEntries(SCORING_AREAS.map((area) => [area, scoring[area]])),
     },
   };
 }
@@ -117,4 +138,4 @@ function lostAnswers(events, transcripts) {
     !text && events.some((e) => e.question_index === index && ['camera_lost', 'mic_lost'].includes(e.type)) ? [index] : []));
 }
 
-module.exports = { lostAnswers, normalizeConfig, createToken, tokenId, isCurrentToken, EVENT_TYPES, summarizeIntegrity, normalizeEvaluation };
+module.exports = { SCORING_AREAS, normalizeScoring, lostAnswers, normalizeConfig, createToken, tokenId, isCurrentToken, EVENT_TYPES, summarizeIntegrity, normalizeEvaluation };

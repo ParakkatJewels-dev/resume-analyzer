@@ -147,15 +147,16 @@ test('a lost answer is explained to staff and kept away from the AI', async () =
   const saved = [];
   mock.method(Repo, 'update', async (_, patch) => { saved.push(patch); return patch; });
   mock.method(require('../models/settingsRepo'), 'get', async () => ({}));
-  mock.method(require('../models/jobRepo'), 'findById', async () => ({ title: 'Synthetic', requiredSkills: [] }));
+  mock.method(require('../models/jobRepo'), 'findById', async () => ({ title: 'Synthetic', requiredSkills: [], interviewConfig: { scoring: { relevance: 5, evidence: 5, knowledge: 0, clarity: 0, notes: 'Mentions a refund' } } }));
   mock.method(Repo, 'listAnswers', async () => [{ question_index: 0, transcript: 'spoke', video_path: 'a' }, { question_index: 1, transcript: null, video_path: null }]);
   mock.method(Repo, 'listEvents', async () => [{ type: 'mic_lost', question_index: 1, duration_ms: 0 }]);
   mock.method(Ai, 'transcriptionTarget', () => ({}));
-  const ai = mock.method(AIService, 'completeJson', async () => ({ answers: [{ index: 0, score: 70 }], summary: 's' }));
+  const ai = mock.method(AIService, 'completeJson', async () => ({ answers: [{ index: 0, marks: { relevance: 90, evidence: 50, knowledge: 50, clarity: 50 } }], summary: 's' }));
   await Interviews.handleEvaluation({ ...queued, status: 'submitted', questions: ['First one?', 'Second one?'] });
   const done = saved.at(-1);
   assert.deepEqual([done.status, done.score, done.evaluation.answers[1].score], ['completed', 70, null]);
   assert.match(done.last_error, /Question 2 could not be recorded/);
   assert.doesNotMatch(ai.mock.calls[0].arguments[1], /Second one/);
+  assert.match(ai.mock.calls[0].arguments[1], /Mentions a refund/); // the job's own guidance and weights were used
   assert.doesNotMatch(JSON.stringify(done), /reject/i);
 });

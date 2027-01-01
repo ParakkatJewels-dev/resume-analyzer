@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ChevronLeft, Loader2, Send, Copy, RefreshCw, Trash2, AlertTriangle, CheckCircle2, AlertCircle } from 'lucide-react';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
-import { StatusPill, IntegrityPill, EVENT_LABEL, scoreColor, fmtWhen } from '../utils/interviewDisplay';
+import { SCORING_AREAS, StatusPill, IntegrityPill, EVENT_LABEL, scoreColor, fmtWhen } from '../utils/interviewDisplay';
 
 const cardCls = 'p-4 bg-white dark:bg-darkCard border border-slate-200/60 dark:border-darkBorder rounded-2xl shadow-premium dark:shadow-premium-dark';
 const btnCls = 'flex items-center gap-1.5 px-3 py-2 border border-slate-200 dark:border-darkBorder text-slate-600 dark:text-slate-300 rounded-xl text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800/50 disabled:opacity-40 transition';
@@ -190,6 +190,13 @@ const InterviewDetail = () => {
               : <div className="w-full aspect-[4/3] rounded-xl bg-slate-100 dark:bg-slate-900 flex items-center justify-center text-xs text-slate-500">No recording</div>}
             <div className="text-xs leading-relaxed space-y-3">
               {a.feedback && <p className="font-medium">{a.feedback}</p>}
+              {a.marks && (
+                <dl className="grid grid-cols-2 gap-x-4 gap-y-1">
+                  {SCORING_AREAS.map(({ key, label }) => (
+                    <div key={key} className="flex justify-between gap-2"><dt className="text-slate-500 dark:text-slate-400">{label}</dt><dd className="font-semibold tabular-nums">{a.marks[key]}</dd></div>
+                  ))}
+                </dl>
+              )}
               {a.transcript && <div><p className="font-semibold text-slate-500 dark:text-slate-400">Transcript</p><p className="mt-1 max-h-52 overflow-y-auto">{a.transcript}</p></div>}
               {(a.events.length > 0 || a.late) && (
                 <div>

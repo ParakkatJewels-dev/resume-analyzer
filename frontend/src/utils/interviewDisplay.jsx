@@ -31,3 +31,11 @@ export const IntegrityPill = ({ integrity }) => (integrity?.level
 
 export const scoreColor = (score) => (score >= 80 ? 'text-emerald-700 dark:text-emerald-400' : score >= 60 ? 'text-amber-700 dark:text-amber-400' : 'text-rose-700 dark:text-rose-400');
 export const fmtWhen = (d) => (d ? new Date(d).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '—');
+
+// Same areas as SCORING_AREAS in backend/utils/interviewRules.js.
+export const SCORING_AREAS = [
+  { key: 'relevance', label: 'Answers the question' },
+  { key: 'evidence', label: 'Real examples' },
+  { key: 'knowledge', label: 'Job knowledge' },
+  { key: 'clarity', label: 'Clear thinking' },
+];

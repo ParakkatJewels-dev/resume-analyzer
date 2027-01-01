@@ -251,7 +251,7 @@ exports.get = handler(async (req, res) => {
       const mark = row.evaluation?.answers?.find((m) => m.index === index);
       return {
         index, question, videoUrl: videos[index], transcript: a?.transcript || '',
-        durationMs: a?.duration_ms || 0, late: Boolean(a?.late), score: mark?.score ?? null, feedback: mark?.feedback || '',
+        durationMs: a?.duration_ms || 0, late: Boolean(a?.late), score: mark?.score ?? null, marks: mark?.marks || null, feedback: mark?.feedback || '',
         events: events.filter((e) => e.question_index === index).map((e) => ({ type: e.type, durationMs: e.duration_ms, at: e.occurred_at })),
       };
     }),

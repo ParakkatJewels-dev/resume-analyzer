@@ -855,7 +855,7 @@ test('limits: if the count is unavailable, the application is saved for a person
 
 // ---- the ceiling on all AI requests ----
 const axios = require('axios');
-const reply = { data: { choices: [{ message: { content: '{"overallScore": 70, "answers": [{"index": 0, "score": 80}, {"index": 1, "score": 60}]}' } }], data: [{ embedding: [1] }], text: 'hello' } };
+const reply = { data: { choices: [{ message: { content: '{"overallScore": 70, "answers": [{"index": 0, "marks": {"relevance": 80, "evidence": 80, "knowledge": 80, "clarity": 80}}, {"index": 1, "marks": {"relevance": 60, "evidence": 60, "knowledge": 60, "clarity": 60}}]}' } }], data: [{ embedding: [1] }], text: 'hello' } };
 const withAi = (limit, answer = async () => reply) => {
   if (limit === undefined) delete process.env.AI_DAILY_REQUEST_LIMIT; else process.env.AI_DAILY_REQUEST_LIMIT = limit;
   mock.method(SettingsRepo, 'get', async () => ({ aiApiKey: 'sk-fake', aiProvider: 'openai' }));
