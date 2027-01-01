@@ -13,12 +13,12 @@ const SAMPLE_MS = 250;
 const FLUSH_MS = 10000;
 
 // How far (degrees) from the calibrated "looking at the screen" direction counts
-// as away. Generous on purpose: webcam gaze is approximate, and people glance
-// around while thinking.
-const AWAY_X = 24;
-const AWAY_Y = 20;
+// as away. Generous on purpose: webcam gaze is approximate, and few people can
+// keep looking at a camera while they think and talk.
+const AWAY_X = 35;
+const AWAY_Y = 30;
 // A state must last this long before it becomes an event.
-const MIN_MS = { looking_away: 1500, no_face: 2000, multiple_faces: 1000, tab_hidden: 0, window_blur: 700 };
+const MIN_MS = { looking_away: 4000, no_face: 2000, multiple_faces: 1000, tab_hidden: 0, window_blur: 700 };
 
 const median = (list) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)];
 const degrees = (radians) => (radians * 180) / Math.PI;

@@ -40,9 +40,10 @@ test('integrity: severity follows the strongest signal', () => {
   const answers = [{ duration_ms: 60000 }];
   assert.equal(summarizeIntegrity([{ type: 'tab_hidden', duration_ms: 4000 }], answers).level, 'review');
   assert.equal(summarizeIntegrity([{ type: 'multiple_faces', duration_ms: 2000 }], answers).level, 'high');
-  const away = summarizeIntegrity([{ type: 'looking_away', duration_ms: 30000 }], answers);
-  assert.equal(away.level, 'high');
-  assert.equal(away.awayPercent, 50);
+  const away = (ms) => summarizeIntegrity([{ type: 'looking_away', duration_ms: ms }], answers);
+  assert.equal(away(20000).level, 'clear'); // a third of the time: people look around while they talk
+  assert.deepEqual([away(30000).level, away(30000).awayPercent], ['review', 50]);
+  assert.equal(away(45000).level, 'high');
   assert.equal(summarizeIntegrity([], [{ duration_ms: 1000, late: true }]).level, 'review');
 });
 

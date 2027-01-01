@@ -46,7 +46,7 @@ flowchart TD
 
 ### Integrity checks
 
-The browser compares head and eye direction with a position calibrated at the start, using MediaPipe on the candidate's device. Only events such as "looked away, 3 s" are sent. It also notes a second face, no face, leaving the page, continuing with a new link and late answers.
+The browser compares head and eye direction with a position calibrated at the start, using MediaPipe on the candidate's device. Only events such as "looked away, 5 s" are sent. It also notes a second face, no face, leaving the page, continuing with a new link and late answers.
 
 These are **flags for a person to review**. They never change the score or reject anyone, because webcam gaze is approximate and light, disability or thinking can trigger it. The browser reports them, so a technically skilled candidate could suppress them. A second phone out of view cannot be detected.
 

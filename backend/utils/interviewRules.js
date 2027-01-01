@@ -85,7 +85,7 @@ function summarizeIntegrity(events, answers = []) {
   if (n('new_link')) flag('review', `Continued with a new link (${n('new_link')}×)`);
   const left = n('tab_hidden') + n('window_blur');
   if (left) flag(left >= 3 ? 'high' : 'review', `Left the interview window (${left}×)`);
-  if (awayPercent >= 20) flag(awayPercent >= 40 ? 'high' : 'review', `Looked away for about ${awayPercent}% of the recording`);
+  if (awayPercent >= 40) flag(awayPercent >= 70 ? 'high' : 'review', `Looked away for about ${awayPercent}% of the recording`);
   if ((durations.no_face || 0) >= 5000) flag('review', `No face visible for ${Math.round(durations.no_face / 1000)}s`);
   if (n('camera_lost')) flag('review', 'The camera was interrupted');
   if (n('mic_lost')) flag('review', 'The microphone was interrupted');

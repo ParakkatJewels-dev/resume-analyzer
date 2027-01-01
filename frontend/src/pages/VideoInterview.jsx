@@ -494,14 +494,14 @@ const VideoInterview = () => {
               {info.prepSeconds ? `You get ${info.prepSeconds} seconds to read each question. ` : ''}Recording then starts by itself, for up to {info.answerSeconds} seconds. Each question can be answered once.
             </Rule>
             <Rule icon={AlertCircle}><strong>This link can be started only once.</strong> After you start, do not close or refresh this page.</Rule>
-            <Rule icon={Eye}>Stay on this page, look at the screen, and be alone in a quiet, bright place.</Rule>
+            <Rule icon={Eye}>Stay on this page, and be alone in a quiet, bright place. It is fine to look around while you think.</Rule>
           </ul>
           <div className="mt-6 p-4 border luxury-border-thin text-[13px] leading-relaxed">
             <p className="flex items-center gap-2 font-semibold"><ShieldCheck size={16} className="text-[#8a6d3f] dark:text-[#c5a880]" /> What we record</p>
             <p className="mt-2">
               Your video and voice are recorded and shared with our hiring team. AI turns your answers into text and suggests a score. During the
               interview, your browser checks whether you leave the page, look away, or have someone with you. That check runs on your own device and only
-              notes such as “looked away for 3 seconds” are sent to us. A person reviews the result.
+              notes such as “looked away for 5 seconds” are sent to us. A person reviews the result.
             </p>
             <label className="flex items-start gap-3 mt-4 cursor-pointer">
               <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} className="mt-0.5 h-5 w-5 shrink-0 accent-[#8a6d3f]" />
@@ -601,7 +601,6 @@ const VideoInterview = () => {
 
   const recording = phase === 'recording';
   const warning = recording && {
-    looking_away: 'Please look at the screen',
     no_face: 'We cannot see your face',
     multiple_faces: 'Someone else is in view',
   }[tracking];
