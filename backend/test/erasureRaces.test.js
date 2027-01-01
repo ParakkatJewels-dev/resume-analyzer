@@ -305,7 +305,7 @@ test('same form sent twice at once: the database keeps one', opts, async () => {
 });
 
 // ---- who may call the new database functions ----
-const FUNCTIONS = ['resume_file_name(text)', 'lock_resume_files()', 'refuse_retired_resume_file()', 'release_resume_file(text,boolean)', 'contact_matches(text[],text[])', 'delete_portal_account(uuid,boolean)', 'delete_job(uuid)', 'take_daily_slot(text,integer)'];
+const FUNCTIONS = ['resume_file_name(text)', 'lock_resume_files()', 'refuse_retired_resume_file()', 'release_resume_file(text,boolean)', 'contact_matches(text[],text[])', 'delete_portal_account(uuid,boolean)', 'delete_job(uuid)', 'take_daily_slot(text,integer)', 'attach_chat_file(uuid,uuid)'];
 // Runs `work` as a role, then undoes everything it did.
 const as = async (role, setup, work) => {
   await other.query('begin');
@@ -320,6 +320,7 @@ const CALLS = {
   delete_portal_account: 'select status r from delete_portal_account($1, true)',
   delete_job: 'select delete_job($1) r',
   take_daily_slot: "select take_daily_slot('x', 60) r",
+  attach_chat_file: 'select attach_chat_file($1, $1) r',
   release_resume_file: "select release_resume_file('/uploads/resume-x.pdf', true) r",
 };
 const seed = async () => {
@@ -330,7 +331,7 @@ const seed = async () => {
 test('access: only the server role may call them, and none runs with its owner\'s rights', opts, async () => {
   const { rows } = await app.query(`select f, r, has_function_privilege(r, f::regprocedure, 'execute') ok
     from unnest($1::text[]) f, unnest(array['anon', 'authenticated', 'stranger', 'service_role']) r`, [FUNCTIONS]);
-  assert.equal(rows.length, 32);
+  assert.equal(rows.length, 36);
   for (const x of rows) assert.equal(x.ok, x.r === 'service_role', `${x.r} ${x.f}`);
   const { rows: owners } = await app.query('select count(*)::int n from pg_proc where oid = any($1::regprocedure[]) and prosecdef', [FUNCTIONS]);
   assert.equal(owners[0].n, 0);
@@ -342,7 +343,7 @@ test('access: untrusted roles are refused, and nothing changes', opts, async () 
     for (const [fn, sql] of Object.entries(CALLS)) {
       await assert.rejects(as(role, null, (c) => c.query(sql, sql.includes('$1') ? [id] : [])), new RegExp(`permission denied for function ${fn}`));
     }
-    for (const table of ['candidates', 'applicants', 'retired_resume_files', 'daily_usage']) {
+    for (const table of ['candidates', 'applicants', 'retired_resume_files', 'daily_usage', 'chat_files']) {
       await assert.rejects(as(role, null, (c) => c.query(`select * from ${table}`)), new RegExp(`permission denied for table ${table}`));
       await assert.rejects(as(role, null, (c) => c.query(`delete from ${table}`)), new RegExp(`permission denied for table ${table}`));
     }
@@ -372,7 +373,52 @@ test('access: the server role can do everything the app needs', opts, async () =
     assert.equal((await c.query(CALLS.release_resume_file)).rows[0].r, true);
     assert.equal((await c.query(CALLS.delete_portal_account, [id])).rows[0].r, 'deleted');
     assert.equal((await c.query(CALLS.take_daily_slot)).rows[0].r, 1);
+    const sent = (await c.query("insert into chat_files(message_id, resume_url) values ('role', $1) returning id", [file()])).rows[0].id;
+    const lead = (await addRecord(c, null)).rows[0].id;
+    assert.equal((await c.query('select attach_chat_file($1, $2) r', [sent, lead])).rows[0].r, 'attached');
     await c.query("delete from daily_usage where day < '2020-01-01'");
     assert.ok((await c.query(CALLS.delete_job, [job])).rows[0].r.candidates >= 1); // undone by as()
   });
+});
+
+const addChat = async (url = file()) => (await app.query('insert into chat_files(message_id, from_phone, file_name, resume_url) values ($1, $2, $3, $4) returning id', [randomUUID(), '0000000099', 'cv.pdf', url])).rows[0].id;
+const place = (c, f, person) => c.query('select attach_chat_file($1, $2) r', [f, person]).then((r) => r.rows[0].r);
+
+test('chat file: placed on one application only, then its phone, name and link are blank', opts, async () => {
+  const url = file();
+  const f = await addChat(url);
+  const a = (await addRecord(app, null)).rows[0].id;
+  const b = (await addRecord(app, null)).rows[0].id;
+  await other.query('begin');
+  assert.equal(await place(other, f, a), 'attached');
+  const second = place(app, f, b); // at the same moment, for someone else
+  assert.ok(await waiting(app));
+  await other.query('commit');
+  assert.equal(await second, 'gone');
+  const { rows } = await app.query('select id, resume_url from candidates where id = any($1) and resume_url is not null', [[a, b]]);
+  assert.deepEqual(rows, [{ id: a, resume_url: url }]);
+  assert.deepEqual((await app.query('select status, from_phone, file_name, resume_url from chat_files where id = $1', [f])).rows, [{ status: 'attached', from_phone: '', file_name: '', resume_url: null }]);
+});
+
+test('chat file: an application with a résumé, or a deleted one, is left alone and the file still waits', opts, async () => {
+  const f = await addChat();
+  const own = file();
+  const full = (await addRecord(app, own)).rows[0].id;
+  const gone = (await addRecord(app, null)).rows[0].id;
+  await app.query('update candidates set deleted_at = now() where id = $1', [gone]);
+  for (const id of [full, gone, randomUUID()]) assert.equal(await place(app, f, id), 'unavailable');
+  assert.equal((await app.query('select resume_url from candidates where id = $1', [full])).rows[0].resume_url, own);
+  assert.equal((await app.query('select status from chat_files where id = $1', [f])).rows[0].status, 'waiting');
+});
+
+test('chat file: a waiting file counts as in use, and a deleted one cannot be used again', opts, async () => {
+  const url = file();
+  await addChat(url);
+  const deleted = mock.method(Storage, 'deleteResume', async () => true);
+  assert.equal((await ResumeFiles.removeUnused([url])).inUse, 1);
+  assert.equal(deleted.mock.callCount(), 0);
+  await app.query("update chat_files set status = 'closed', resume_url = null where resume_url = $1", [url]);
+  assert.equal((await ResumeFiles.removeUnused([url])).removed, 1);
+  await assert.rejects(addChat(url), refused);
+  mock.restoreAll();
 });

@@ -48,6 +48,11 @@ async function wipe(db, log) {
     settle(await ResumeFiles.removeUnused([r.resumeUrl]));
   });
 
+  await drain('chat_files', async (id) => {
+    const { data: [row] } = await must('chat_files', db.from('chat_files').delete().eq('id', id).select('resume_url'));
+    if (row?.resume_url) settle(await ResumeFiles.removeUnused([row.resume_url]));
+  });
+
   const { count: left } = await must('candidates', db.from('candidates').select('id', { count: 'exact', head: true }));
   if (left !== 0) throw new Error(`Stopped. ${left ?? 'An unknown number of'} application(s) remain; they arrived during the wipe. Run it again.`);
 

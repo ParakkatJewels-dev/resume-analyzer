@@ -51,7 +51,7 @@ exports.uploadResume = async (req, res) => {
     }
     let stored;
     try {
-      stored = await StorageService.uploadResume(req.file.buffer, req.file.originalname, req.file.mimetype);
+      stored = await StorageService.uploadResume(req.file.buffer, req.file.originalname);
     } catch (storageErr) {
       console.error('Portal résumé upload storage failed:', storageErr.message);
       return res.status(502).json({ success: false, message: 'Could not store your résumé. Please try again.' });

@@ -163,8 +163,8 @@ const IntegrationsPanel = () => {
         <span>
           This needs a Meta developer App with the <strong>leads_retrieval</strong> and <strong>whatsapp_business_messaging</strong> permissions
           (App Review + Business Verification), the Page's Lead-Gen ToS accepted, and an approved WhatsApp template with 3 body
-          variables: <em>{'{{1}}'} greeting</em> (always “there”), <em>{'{{2}}'} role</em>, <em>{'{{3}}'} upload link</em>. Résumés arrive through the private upload link. Files sent in the chat are <strong>never attached</strong>; to have the bot
-          point people to the link, set the App Secret + verify token below and subscribe the webhook to <code>messages</code>. Full steps: <strong>WHATSAPP_SETUP.md</strong>.
+          variables: <em>{'{{1}}'} greeting</em> (always “there”), <em>{'{{2}}'} role</em>, <em>{'{{3}}'} upload link</em>. Résumés arrive through the private upload link. Files sent in the chat wait on the <strong>Leads</strong> page for a recruiter to check; to
+          receive them, set the App Secret + verify token below and subscribe the webhook to <code>messages</code>. Full steps: <strong>WHATSAPP_SETUP.md</strong>.
           Until then, use Meta's Lead Ads Testing Tool + a WhatsApp test number.
         </span>
       </div>

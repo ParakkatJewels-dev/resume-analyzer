@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import api from '../services/api';
+import ChatFiles from '../components/ChatFiles';
 import {
   Megaphone, Loader2, Search, RefreshCw, Send, ArrowRight, FileText,
   CheckCircle2, AlertCircle, Clock, UploadCloud, Users, ChevronLeft, ChevronRight,
@@ -181,6 +182,8 @@ const Leads = () => {
         <StatCard label="Files to review" value={stats.needsReview || 0} tone="text-amber-700 dark:text-amber-400" />
         <StatCard label="Analyzed" value={stats.analyzed || 0} tone="text-emerald-600 dark:text-emerald-400" />
       </div>
+
+      <ChatFiles onChange={(type, text) => { showFlash(type, text); fetchLeads(true); }} />
 
       {/* Filters */}
       <div className="flex flex-col md:flex-row md:items-center gap-2">

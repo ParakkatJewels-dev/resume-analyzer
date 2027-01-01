@@ -592,7 +592,42 @@ create trigger applicants_resume_file_guard before insert or update of resume_ur
   for each row execute function refuse_retired_resume_file();
 alter table applicants enable always trigger applicants_resume_file_guard;
 
--- True when no applicant or account uses the file. With p_retire, the name is
+-- Files people sent to the WhatsApp number. A phone number doesn't prove who sent
+-- one, so it waits here, linked to nobody, until a recruiter chooses the application.
+-- Handled rows keep only the message ID, so a repeated delivery is not taken twice.
+create table if not exists chat_files (
+  id          uuid primary key default gen_random_uuid(),
+  message_id  text not null unique,
+  status      text not null default 'waiting' check (status in ('waiting','attached','closed')),
+  from_phone  text not null default '',
+  file_name   text not null default '',
+  resume_url  text,
+  received_at timestamptz not null default now()
+);
+create index if not exists chat_files_waiting_idx on chat_files(received_at) where status = 'waiting';
+alter table chat_files enable row level security;
+revoke all on chat_files from public, anon, authenticated;
+drop trigger if exists chat_files_resume_file_guard on chat_files;
+create trigger chat_files_resume_file_guard before insert or update of resume_url on chat_files
+  for each row execute function refuse_retired_resume_file();
+alter table chat_files enable always trigger chat_files_resume_file_guard;
+
+-- Move a waiting file to the application a recruiter chose. Never replaces a résumé.
+create or replace function attach_chat_file(p_file uuid, p_candidate uuid) returns text
+language plpgsql volatile as $$
+declare v_url text;
+begin
+  select resume_url into v_url from chat_files where id = p_file and status = 'waiting' for update;
+  if v_url is null then return 'gone'; end if;
+  update candidates set resume_url = v_url, analysis_status = 'pending', analysis_error = null,
+    resume_submitted_at = now(), updated_at = now()
+  where id = p_candidate and deleted_at is null and coalesce(resume_url, '') = '' and resume_submitted_at is null;
+  if not found then return 'unavailable'; end if;
+  update chat_files set status = 'attached', from_phone = '', file_name = '', resume_url = null where id = p_file;
+  return 'attached';
+end $$;
+
+-- True when no applicant, account or waiting chat file uses the file. With p_retire, the name is
 -- also retired, and only then may the file be deleted from storage.
 create or replace function release_resume_file(p_url text, p_retire boolean) returns boolean
 language plpgsql volatile as $$
@@ -601,7 +636,8 @@ begin
   if v_name in ('', '%') then return false; end if;
   perform lock_resume_files();
   if exists (select 1 from candidates where resume_file_name(resume_url) in (v_name, '%'))
-     or exists (select 1 from applicants where resume_file_name(resume_url) in (v_name, '%')) then
+     or exists (select 1 from applicants where resume_file_name(resume_url) in (v_name, '%'))
+     or exists (select 1 from chat_files where resume_file_name(resume_url) in (v_name, '%')) then
     return false;
   end if;
   if p_retire then
@@ -693,12 +729,13 @@ end $$;
 -- otherwise. They also run with the caller's own rights, never the owner's, so
 -- table grants and row level security would still stop anyone else.
 revoke all on function resume_file_name(text), lock_resume_files(), refuse_retired_resume_file(),
-  release_resume_file(text, boolean), contact_matches(text[], text[]), delete_portal_account(uuid, boolean), delete_job(uuid), take_daily_slot(text, integer)
+  release_resume_file(text, boolean), contact_matches(text[], text[]), delete_portal_account(uuid, boolean), delete_job(uuid), take_daily_slot(text, integer), attach_chat_file(uuid, uuid)
   from public, anon, authenticated;
 grant execute on function resume_file_name(text), lock_resume_files(), refuse_retired_resume_file(),
-  release_resume_file(text, boolean), contact_matches(text[], text[]), delete_portal_account(uuid, boolean), delete_job(uuid), take_daily_slot(text, integer)
+  release_resume_file(text, boolean), contact_matches(text[], text[]), delete_portal_account(uuid, boolean), delete_job(uuid), take_daily_slot(text, integer), attach_chat_file(uuid, uuid)
   to service_role;
 grant select, insert on retired_resume_files to service_role;
+grant select, insert, update, delete on chat_files to service_role;
 grant select, insert, update, delete on daily_usage to service_role;
 
 alter table sheet_lead_ledger       enable row level security;

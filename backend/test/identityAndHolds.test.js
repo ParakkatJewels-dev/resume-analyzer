@@ -96,7 +96,13 @@ supabase.getClient = () => ({
     }
     if (fn === 'release_resume_file') {
       const name = Storage.storedName(p.p_url);
-      return { data: ![...db.candidates, ...db.applicants].some((r) => Storage.storedName(r.resume_url) === name), error: null };
+      return { data: ![...db.candidates, ...db.applicants, ...(db.chat_files || [])].some((r) => Storage.storedName(r.resume_url) === name), error: null };
+    }
+    if (fn === 'attach_chat_file') { // the real one is tested in erasureRaces.test.js
+      const f = (db.chat_files || []).find((r) => r.id === p.p_file && r.status === 'waiting' && r.resume_url);
+      const c = db.candidates.find((r) => r.id === p.p_candidate && !r.deleted_at && !r.resume_url);
+      if (f && c) { c.resume_url = f.resume_url; c.analysis_status = 'pending'; Object.assign(f, { status: 'attached', resume_url: null, from_phone: '' }); }
+      return { data: !f ? 'gone' : !c ? 'unavailable' : 'attached', error: null };
     }
     if (fn === 'take_daily_slot') {
       if (oddCount) return { data: oddCount.value, error: null };
@@ -455,6 +461,8 @@ before(async () => {
   app.use('/candidates', require('../routes/candidateRoutes'));
   app.use('/applicants', require('../routes/applicantsRoutes'));
   app.use('/jobs', require('../routes/jobRoutes'));
+  app.use('/chat-files', require('../routes/chatFileRoutes'));
+  app.use('/public', require('../routes/publicRoutes'));
   app.use('/portal', require('../routes/portalRoutes'));
   app.post('/apply', require('../middleware/auth').attachApplicant, require('../controllers/publicController').apply);
   await new Promise((r) => { server = app.listen(0, '127.0.0.1', r); });
@@ -1190,4 +1198,69 @@ test('signing secret: the server will not start with a weak value, and does not 
     assert.match(r.stderr, /FATAL: JWT_SECRET/);
     if (v) assert.ok(!(r.stdout + r.stderr).includes(v));
   }
+});
+
+const chatFile = (extra = {}) => {
+  const f = { id: randomUUID(), message_id: randomUUID(), status: 'waiting', from_phone: '919800000000', file_name: 'cv.pdf', resume_url: FILE(`chat-${randomUUID()}`), received_at: STAMP, ...extra };
+  (db.chat_files ||= []).push(f);
+  return f;
+};
+
+test('chat file: only an Admin or Recruiter can see, open, place or delete one', async () => {
+  const f = chatFile();
+  const c = add({ id: randomUUID(), phone: '919800000000' });
+  db.applicants.push({ _id: 'a1', email: 'one@example.test' });
+  for (const [method, url, body] of [['GET', '/chat-files'], ['GET', `/chat-files/${f.id}/url`], ['POST', `/chat-files/${f.id}/attach`, { candidateId: c.id, confirmed: true }], ['DELETE', `/chat-files/${f.id}`]]) {
+    assert.deepEqual([(await call(method, url, { body })).code, (await call(method, url, { as: 'a1', body })).code, (await call(method, url, { as: 'Hiring Manager', body })).code], [401, 401, 403]);
+  }
+  assert.deepEqual([f.status, c.resume_url ?? null], ['waiting', null]);
+});
+
+test('chat file: placed only after a recruiter confirms, on the chosen record and not others with that phone', async () => {
+  const f = chatFile();
+  const [a, b] = [1, 2].map(() => add({ id: randomUUID(), phone: '919800000000' }));
+  const url = `/chat-files/${f.id}/attach`;
+  for (const confirmed of [undefined, 'true', 1]) {
+    const r = await call('POST', url, { as: 'Recruiter', body: { candidateId: b.id, confirmed } });
+    assert.deepEqual([r.code, r.body.needsConfirmation], [409, true]);
+  }
+  assert.equal((await call('POST', url, { as: 'Recruiter', body: { confirmed: true } })).code, 400);
+  assert.equal((await call('POST', url, { as: 'Recruiter', body: { candidateId: b.id, confirmed: true } })).code, 200);
+  assert.deepEqual([a.resume_url ?? null, b.analysis_status], [null, 'pending']);
+  assert.equal(audits.at(-1)[0], 'chat_file.attach');
+  assert.equal((await call('POST', url, { as: 'Recruiter', body: { candidateId: a.id, confirmed: true } })).code, 404); // once only
+});
+
+test('chat file: never replaces a résumé', async () => {
+  const f = chatFile();
+  const c = add({ id: randomUUID(), resume_url: FILE('own') });
+  const r = await call('POST', `/chat-files/${f.id}/attach`, { as: 'Recruiter', body: { candidateId: c.id, confirmed: true } });
+  assert.deepEqual([r.code, c.resume_url, f.status], [409, FILE('own'), 'waiting']);
+});
+
+test('chat file: deleting removes the stored file, and is refused when its use cannot be checked', async () => {
+  const files = keep();
+  const f = chatFile({ resume_url: FILE('chat') });
+  fail = (fn) => fn === 'release_resume_file';
+  assert.equal((await call('DELETE', `/chat-files/${f.id}`, { as: 'Recruiter' })).code, 500);
+  assert.deepEqual([f.status, files], ['waiting', []]);
+  fail = null;
+  assert.equal((await call('DELETE', `/chat-files/${f.id}`, { as: 'Recruiter' })).code, 200);
+  assert.deepEqual([f.status, f.from_phone, f.file_name, files], ['closed', '', '', ['chat.pdf']]);
+});
+
+test('upload link: the server refuses a résumé without consent, or with contents that do not match', async () => {
+  const c = add({ resume_upload_token: 'made-up-token', created_at: new Date().toISOString() });
+  const stored = mock.method(Storage, 'uploadResume', async () => ({ url: FILE('sent') }));
+  const send = async (consent, bytes = '%PDF-1.7 made-up') => {
+    const form = new FormData();
+    if (consent !== undefined) form.append('consent', consent);
+    form.append('resume', new Blob([bytes], { type: 'application/pdf' }), 'cv.pdf');
+    return (await fetch(`${base}/public/lead/made-up-token/resume`, { method: 'POST', body: form })).status;
+  };
+  for (const consent of [undefined, 'false', '1']) assert.equal(await send(consent), 400);
+  assert.equal(await send('true', 'MZ program'), 400);
+  assert.deepEqual([stored.mock.callCount(), c.resume_url ?? null], [0, null]);
+  assert.equal(await send('true'), 200);
+  assert.deepEqual([c.resume_url, c.analysis_status, Boolean(c.consent_at)], [FILE('sent'), 'pending', true]);
 });

@@ -22,6 +22,7 @@ router.post(
   protect,
   authorize('Admin', 'Recruiter', 'Hiring Manager'),
   upload.single('poster'),
+  upload.validateResumeContent,
   extractJobFromPoster
 );
 

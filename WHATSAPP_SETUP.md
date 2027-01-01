@@ -12,8 +12,9 @@ There are **three intake paths** (all feed the same pipeline):
 - **Auto:** a linked **Google Sheet** is read every ~2 min (section 6).
 - **Manual:** **Upload → "Import leads from a sheet"** — upload a `.csv` of leads.
 
-The résumé comes back only through the **private upload link** in the message. Files sent in
-the chat are never stored or attached, because a phone number does not prove who sent them.
+The résumé comes back through the **private upload link** in the message, or as a file in the
+chat. A phone number does not prove who sent a file, so chat files wait on the **Leads** page
+until a recruiter opens each one and chooses whose it is.
 
 ---
 
@@ -114,14 +115,14 @@ The panel's **"Inbound ready"** badge lights up once the verify token + app secr
    Test Me,test@you.com,<your number in full international form, e.g. 919876543210>
    ```
 3. You should receive the template message on WhatsApp.
-4. **Open the link in it and upload a PDF résumé.** Then send a file in the chat: the bot should
-   only point you back to the link.
+4. **Open the link in it and upload a PDF résumé.** Then send a PDF in the chat: the bot
+   should confirm it, and the file should appear on the **Leads** page for you to check.
 5. The candidate in the app now has the uploaded résumé, with analysis **queued**.
 
 ---
 
 The bot does not hold conversations. It introduces itself and asks for the résumé. If someone
-sends a file, it points to the private link. Other messages get no reply.
+sends a file, it confirms that the file arrived. Other messages get no reply.
 
 ## 6. Live Google Sheet
 
@@ -165,8 +166,13 @@ Take one interview yourself on an Android phone and an iPhone before inviting ca
 
 - **WhatsApp messages are never matched to a candidate.** Numbers can be shared, reassigned or
   spoofed, and Meta's signature only proves that Meta delivered the message.
-- A file sent in the chat is not downloaded or stored. Every sender gets the same reply, so it
-  does not reveal whether a number belongs to an applicant.
+- A file sent in the chat is stored privately and linked to nobody. A recruiter opens it on the
+  **Leads** page and chooses the application. Only then is it sent to AI. Every sender gets the
+  same reply, so it does not reveal whether a number belongs to an applicant.
+- Limits: 10 MB a file, 5 files a day per number and 300 a day in total. The file's contents must
+  be a PDF, Word, RTF or image file; Word files with macros are refused. There is no virus scan.
+- **Not covered by “Delete this person” or automatic retention:** files still waiting to be
+  checked. Check or delete them by hand.
 - Messages for any other number in the business are ignored (the Phone number ID must match).
 - The upload link belongs to one application and works once. It shows who *holds the link*, not
   who they are, so check identity in person or by document before hiring.
@@ -180,5 +186,5 @@ Take one interview yourself on an Android phone and an iPhone before inviting ca
   worker is what analyzes résumés *and* polls Meta leads.
 - Leads imported **before** WhatsApp is configured don't get a message retroactively
   (use **Leads → Send requests** once it is configured).
-- The **24-hour window:** our “use your link” reply is free-form and only allowed because the
+- The **24-hour window:** our reply is free-form and only allowed because the
   candidate just messaged us. First contact always needs the approved template.

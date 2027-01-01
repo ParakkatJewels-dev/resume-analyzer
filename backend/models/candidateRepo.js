@@ -816,6 +816,7 @@ const CandidateRepo = {
         analysis_status: 'pending',
         analysis_error: null,
         resume_submitted_at: new Date().toISOString(),
+        consent_at: new Date().toISOString(), // ticked on the upload page
         updated_at: new Date().toISOString(),
       })
       .eq('resume_upload_token', String(token))

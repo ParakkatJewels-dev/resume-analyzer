@@ -135,11 +135,25 @@ function parseInboundMessages(body) {
     for (const change of entry.changes || []) {
       const value = change.value || {};
       for (const m of value.messages || []) {
-        out.push({ from: m.from, type: m.type, phoneNumberId: value.metadata?.phone_number_id || '' });
+        const media = m[m.type === 'image' ? 'image' : 'document'];
+        out.push({
+          id: m.id, from: m.from, type: m.type, phoneNumberId: value.metadata?.phone_number_id || '',
+          mediaId: media?.id || '', filename: media?.filename || '',
+        });
       }
     }
   }
   return out;
+}
+
+// Fetch a file someone sent us. Meta gives a short-lived address for it first.
+const MAX_MEDIA_BYTES = 10 * 1024 * 1024; // same limit as the upload page
+async function downloadMedia(settings, mediaId) {
+  const headers = { Authorization: `Bearer ${settings.whatsappAccessToken}` };
+  const { data } = await axios.get(`https://graph.facebook.com/${settings.metaGraphVersion || 'v21.0'}/${encodeURIComponent(mediaId)}`, { headers, timeout: 15000 });
+  if (!/^https:\/\//.test(data?.url || '')) throw new Error('Meta gave no address for the file');
+  const file = await axios.get(data.url, { headers, responseType: 'arraybuffer', timeout: 30000, maxContentLength: MAX_MEDIA_BYTES });
+  return Buffer.from(file.data);
 }
 
 // Free-form text reply. Allowed only inside the 24h customer-service window
@@ -164,5 +178,5 @@ async function sendText(settings, toPhone, text) {
 
 module.exports = {
   isConfigured, isInboundConfigured, sendResumeRequest, sendInterviewInvite, normalizePhone, buildTemplateBody,
-  verifyWebhookSignature, parseInboundMessages, sendText, activateNumber,
+  verifyWebhookSignature, parseInboundMessages, downloadMedia, sendText, activateNumber,
 };

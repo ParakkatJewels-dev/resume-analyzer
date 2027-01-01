@@ -3,6 +3,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { buffer: readBuffer } = require('node:stream/consumers');
+const { mimeFor } = require('../utils/fileType');
 
 /**
  * Resume file storage.
@@ -104,10 +105,10 @@ class StorageService {
    * Persist a resume buffer and return a URL reference.
    * @returns {Promise<{url: string, storagePath: string, provider: 'supabase'|'local'}>}
    */
-  static async uploadResume(buffer, originalName, mimeType) {
+  static async uploadResume(buffer, originalName) {
     const fileName = buildFileName(originalName);
     if (isSupabaseConfigured()) {
-      return uploadToSupabase(buffer, fileName, mimeType);
+      return uploadToSupabase(buffer, fileName, mimeFor(path.extname(fileName)));
     }
     return uploadToLocal(buffer, fileName);
   }

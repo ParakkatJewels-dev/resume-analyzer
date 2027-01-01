@@ -62,7 +62,7 @@ exports.uploadResume = async (req, res) => {
     //    rate-limit latency on the request path).
     let stored;
     try {
-      stored = await StorageService.uploadResume(req.file.buffer, req.file.originalname, req.file.mimetype);
+      stored = await StorageService.uploadResume(req.file.buffer, req.file.originalname);
     } catch (storageErr) {
       console.error('Resume storage failed:', storageErr.response?.data || storageErr.message);
       return res.status(502).json({ success: false, message: 'Failed to store resume file. Check storage configuration.' });

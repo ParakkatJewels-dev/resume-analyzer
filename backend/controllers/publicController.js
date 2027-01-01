@@ -310,10 +310,10 @@ exports.apply = async (req, res) => {
     let stored;
     try {
       if (req.file && req.file.buffer) {
-        stored = await StorageService.uploadResume(req.file.buffer, req.file.originalname, req.file.mimetype);
+        stored = await StorageService.uploadResume(req.file.buffer, req.file.originalname);
       } else {
         const f = await StorageService.downloadResume(req.applicant.resumeUrl);
-        stored = await StorageService.uploadResume(f.buffer, f.originalName, f.mimeType);
+        stored = await StorageService.uploadResume(f.buffer, f.originalName);
       }
     } catch (storageErr) {
       console.error('Apply: storage failed:', storageErr.message);
@@ -394,7 +394,7 @@ exports.verifyWhatsAppWebhook = async (req, res) => {
   }
 };
 
-// @desc    WhatsApp inbound events — files get a pointer to the private upload link; nothing is linked
+// @desc    WhatsApp inbound events — files wait for a recruiter to check; nothing is linked
 // @route   POST /api/public/whatsapp/webhook
 // @access  Public (Meta) — authenticated by X-Hub-Signature-256 HMAC
 exports.receiveWhatsAppWebhook = async (req, res) => {
@@ -436,9 +436,12 @@ exports.submitLeadResume = async (req, res) => {
     if (!req.file || !req.file.buffer) {
       return res.status(400).json({ success: false, message: 'Please attach your résumé (PDF or DOCX).' });
     }
+    if (req.body?.consent !== 'true') {
+      return res.status(400).json({ success: false, message: 'Please tick the consent box first. If you don’t see one, refresh this page.' });
+    }
     let stored;
     try {
-      stored = await StorageService.uploadResume(req.file.buffer, req.file.originalname, req.file.mimetype);
+      stored = await StorageService.uploadResume(req.file.buffer, req.file.originalname);
     } catch (storageErr) {
       console.error('Lead résumé storage failed:', storageErr.message);
       return res.status(502).json({ success: false, message: 'We could not store your résumé. Please try again.' });

@@ -26,8 +26,24 @@ function sniff(buffer) {
   return null;
 }
 
-// Which sniffed type(s) are acceptable for a given file extension. TXT has no
-// signature (any bytes are "text"), so it's allowed through with no byte check.
+// A zip is only a Word document if it holds one, without macros, and doesn't unpack
+// to something huge. Names and sizes in a zip's index are not compressed.
+const MAX_UNPACKED = 100 * 1024 * 1024;
+function isSafeDocx(b) {
+  if (!b.includes('word/') || b.includes('vbaProject')) return false;
+  const entry = Buffer.from('504B0102', 'hex');
+  let total = 0;
+  for (let i = b.indexOf(entry); i !== -1; i = b.indexOf(entry, i + 4)) {
+    if (i + 28 <= b.length) total += b.readUInt32LE(i + 24);
+  }
+  return total <= MAX_UNPACKED;
+}
+// An older .doc holds its macros under this name.
+const hasDocMacros = (b) => b.includes(Buffer.from('_VBA_PROJECT', 'utf16le'));
+// Text has no signature, but programs and other binary files contain zero bytes.
+const isPlainText = (b) => !sniff(b) && (['FFFE', 'FEFF'].includes(b.slice(0, 2).toString('hex').toUpperCase()) || !b.includes(0));
+
+// Which sniffed type(s) are acceptable for a given file extension.
 const EXT_EXPECT = {
   '.pdf': ['pdf'],
   '.docx': ['zip'],
@@ -44,14 +60,27 @@ const EXT_EXPECT = {
 };
 
 // True when the buffer's real content is consistent with the declared extension.
-// Unknown/txt extensions are allowed (no signature to check).
+// An extension we don't know is refused.
 function matchesExtension(buffer, ext) {
   const e = String(ext || '').toLowerCase();
   const expected = EXT_EXPECT[e];
-  if (!expected) return true; // .txt and anything without a signature
+  if (e === '.txt') return isPlainText(buffer);
+  if (!expected) return false;
   const detected = sniff(buffer);
   if (!detected) return false; // has a signature requirement but bytes are unrecognized
-  return expected.includes(detected);
+  if (!expected.includes(detected)) return false;
+  if (detected === 'zip') return isSafeDocx(buffer);
+  return detected !== 'ole' || !hasDocMacros(buffer);
 }
 
-module.exports = { sniff, matchesExtension };
+// The type a stored file is served as. Taken from its checked extension, never from
+// what the sender claimed, so nothing can be stored as a web page.
+const MIME = {
+  '.pdf': 'application/pdf', '.doc': 'application/msword', '.rtf': 'application/rtf', '.txt': 'text/plain',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.bmp': 'image/bmp',
+  '.tif': 'image/tiff', '.tiff': 'image/tiff', '.webp': 'image/webp',
+};
+const mimeFor = (ext) => MIME[String(ext || '').toLowerCase()] || 'application/octet-stream';
+
+module.exports = { sniff, matchesExtension, mimeFor };
