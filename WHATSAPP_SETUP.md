@@ -1,8 +1,8 @@
 # WhatsApp Lead Automation — Setup Guide
 
 This wires up the full loop: **Meta ad / sheet → lead created → WhatsApp asks for the
-résumé → candidate replies with the file → it's auto-attached to that candidate and
-analyzed.**
+résumé → candidate uploads it with their private link → it's attached to that application
+and analyzed.**
 
 The code is already built. Nothing runs until the steps below are done, because the
 integration self-disables when unconfigured.
@@ -12,9 +12,8 @@ There are **three intake paths** (all feed the same pipeline):
 - **Auto:** a linked **Google Sheet** is read every ~2 min (section 6).
 - **Manual:** **Upload → "Import leads from a sheet"** — upload a `.csv` of leads.
 
-And the **résumé can come back two ways** (both work at once):
-- **Reply in chat** with the file → the inbound webhook attaches it (this guide's focus).
-- **Tap the link** in the WhatsApp message → upload page (works without app review).
+The résumé comes back only through the **private upload link** in the message. Files sent in
+the chat are never stored or attached, because a phone number does not prove who sent them.
 
 ---
 
@@ -46,15 +45,15 @@ Because we message the candidate **before** they've written to us, Meta requires
 **pre-approved template**. Create one under App → WhatsApp → Message Templates (or in
 WhatsApp Manager):
 
-- **Category:** Utility
+- **Category:** Utility (Meta may change it)
+- **Language:** English (US). The app always sends `en_US`.
+- **Variables:** type **Number**
 - **Body** — must have exactly **three** `{{ }}` variables in this order
-  (`{{1}}` name, `{{2}}` job title, `{{3}}` upload link):
+  (`{{1}}` greeting, always “there”, `{{2}}` job title, `{{3}}` upload link):
 
   > Hello {{1}}, this is the Parakkat Jewels recruitment team. You applied for the
-  > **{{2}}** position, and we need your résumé to review your application. Please reply
-  > with your résumé (PDF or Word), or upload it here: {{3}} This is an automated message.
-
-  This wording enables **both** return paths — replying with the file *and* the link.
+  > **{{2}}** position, and we need your résumé to review your application. Please
+  > upload it (PDF or Word) using this private link: {{3}} This is an automated message.
 
 Submit it and wait for **Approved**. Note the **template name** (e.g. `resume_request`).
 
@@ -69,6 +68,8 @@ Go to **Settings → Integrations** (Admin only) → **WhatsApp resume request**
 - **Approved template name** → e.g. `resume_request`
 - **Webhook verify token** → the random string you invented
 - **App secret** → from App → Settings → Basic
+- **Graph API version** (in the Meta section above it) → `v25.0`. The default, `v21.0`,
+  expires on 21 January 2027.
 
 Save. The status should read **"Ready"** (outbound) once token + phone ID + template are set.
 
@@ -88,9 +89,13 @@ In Meta: App → **WhatsApp → Configuration → Webhook → Edit**:
 - Click **Verify and save** (Meta calls the URL; a match returns the challenge → verified).
 - Under **Webhook fields**, **subscribe to `messages`**.
 
-For a **production** number (not the test number), messaging inbound events requires
-**Advanced Access** for `messages` → App Review + Business Verification. The **test
-number works immediately** without review, so validate the whole flow there first.
+**Publish the app** (App dashboard → Publish), otherwise Meta sends only test events.
+
+If the dashboard's **Test** button works but real replies never arrive, the app is probably
+not subscribed to the **Messaging account** that owns the number. In Business Settings, give
+the system user full access to the Messaging account as well as the WhatsApp account and the
+app, generate a new token, then subscribe the app with `POST /<messaging-account-id>/subscribed_apps`.
+Businesses using their own number report that this works without App Review.
 
 The panel's **"Inbound ready"** badge lights up once the verify token + app secret are saved.
 
@@ -105,14 +110,14 @@ The panel's **"Inbound ready"** badge lights up once the verify token + app secr
    Test Me,test@you.com,<your number in full international form, e.g. 919876543210>
    ```
 3. You should receive the template message on WhatsApp.
-4. **Reply to it with a PDF résumé.**
-5. Within a few seconds you get "Thank you… We have received your résumé…", and the candidate in the app now
-   has the résumé attached with analysis **queued** (worker scores it).
+4. **Open the link in it and upload a PDF résumé.** Then send a file in the chat: the bot should
+   only point you back to the link.
+5. The candidate in the app now has the uploaded résumé, with analysis **queued**.
 
 ---
 
-The bot does not hold conversations. It introduces itself and asks for the résumé, confirms
-when it arrives, and says so if the file type cannot be read. Other messages get no reply.
+The bot does not hold conversations. It introduces itself and asks for the résumé. If someone
+sends a file, it points to the private link. Other messages get no reply.
 
 ## 6. Live Google Sheet
 
@@ -147,13 +152,14 @@ Take one interview yourself on an Android phone and an iPhone before inviting ca
 
 ## How matching works (so you can reason about it)
 
-- An inbound file is matched to the **most-recent lead still awaiting a résumé** whose
-  phone matches the sender — exact digits first, then last-10-digit suffix (so a stored
-  `+91 98765 43210` matches an inbound `919876543210`).
-- Only senders who are a known pending lead are ever messaged or stored — unknown numbers
-  are ignored.
-- Duplicate files are **idempotent**: once a résumé is attached, a second reply won't
-  overwrite it or re-queue (paid) analysis.
+- **WhatsApp messages are never matched to a candidate.** Numbers can be shared, reassigned or
+  spoofed, and Meta's signature only proves that Meta delivered the message.
+- A file sent in the chat is not downloaded or stored. Every sender gets the same reply, so it
+  does not reveal whether a number belongs to an applicant.
+- Messages for any other number in the business are ignored (the Phone number ID must match).
+- The upload link belongs to one application and works once. It shows who *holds the link*, not
+  who they are, so check identity in person or by document before hiring.
+- Messages and link pages show the role but no name.
 - The webhook is authenticated by Meta's **`X-Hub-Signature-256` HMAC** (your App Secret);
   forged/unsigned calls are rejected.
 
@@ -163,5 +169,5 @@ Take one interview yourself on an Android phone and an iPhone before inviting ca
   worker is what analyzes résumés *and* polls Meta leads.
 - Leads imported **before** WhatsApp is configured don't get a message retroactively
   (re-import, or send from a configured state).
-- The **24-hour window:** our confirmation reply is free-form and only allowed because the
+- The **24-hour window:** our “use your link” reply is free-form and only allowed because the
   candidate just messaged us. First contact always needs the approved template.

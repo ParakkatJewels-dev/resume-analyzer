@@ -65,10 +65,9 @@ const questionIndex = (req) => {
 // GET /api/public/interview/:token
 exports.getPublic = handler(async (req, res) => {
   const row = req.interview;
-  const [job, candidate] = await Promise.all([JobRepo.findById(row.job_id), CandidateRepo.findByIdApi(row.candidate_id)]);
+  const job = await JobRepo.findById(row.job_id);
   const done = ['submitted', 'completed', 'failed'].includes(row.status);
   ok(res, {
-    name: candidate?.name || '',
     jobTitle: job?.title || 'the role',
     // Opening a link that was already started never resumes it.
     state: done ? 'done' : isOver(row) ? 'expired' : row.status === 'in_progress' ? 'used' : row.status,

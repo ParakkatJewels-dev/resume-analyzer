@@ -53,7 +53,7 @@ const sanitizeSettings = (settings, isAdmin) => {
     whatsappTokenMasked: mask(waToken),
     whatsappPhoneNumberId: settings.whatsappPhoneNumberId || '',
     whatsappTemplateName: settings.whatsappTemplateName || '',
-    // Inbound webhook (candidate replies with the résumé in-chat).
+    // Inbound webhook (messages sent to our WhatsApp number).
     whatsappInboundConfigured: !!(waVerify && waSecret),
     whatsappVerifyTokenMasked: mask(waVerify),
     whatsappAppSecretMasked: mask(waSecret),

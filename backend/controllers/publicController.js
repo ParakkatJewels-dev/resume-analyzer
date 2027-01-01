@@ -343,7 +343,7 @@ exports.getLeadByToken = async (req, res) => {
     } catch (_) { /* non-fatal */ }
     return res.json({
       success: true,
-      data: { name: lead.name, jobTitle, alreadySubmitted: isLeadAlreadySubmitted(lead) },
+      data: { jobTitle, alreadySubmitted: isLeadAlreadySubmitted(lead) },
     });
   } catch (error) {
     console.error('Lead token lookup error:', error);
@@ -370,7 +370,7 @@ exports.verifyWhatsAppWebhook = async (req, res) => {
   }
 };
 
-// @desc    WhatsApp inbound events — a lead replying with their résumé
+// @desc    WhatsApp inbound events — files get a pointer to the private upload link; nothing is linked
 // @route   POST /api/public/whatsapp/webhook
 // @access  Public (Meta) — authenticated by X-Hub-Signature-256 HMAC
 exports.receiveWhatsAppWebhook = async (req, res) => {
@@ -385,7 +385,7 @@ exports.receiveWhatsAppWebhook = async (req, res) => {
     return res.sendStatus(403); // forged / unsigned — reject
   }
   // Register the work before acknowledging so Vercel keeps the invocation
-  // alive while the media is downloaded and the résumé is queued.
+  // alive until the reply is sent.
   waitUntil(WhatsAppInbound.handleWebhook(settings, req.body).catch((e) =>
     console.error('[whatsapp inbound] webhook handling failed:', e.message)
   ));
@@ -424,7 +424,7 @@ exports.submitLeadResume = async (req, res) => {
     if (!updated) return res.status(404).json({ success: false, message: 'This link is invalid or has expired.' });
     return res.json({
       success: true,
-      message: `Thank you${lead.name ? ', ' + lead.name : ''}! Your résumé was received and is being reviewed.`,
+      message: 'Thank you! Your résumé was received and is being reviewed.',
     });
   } catch (error) {
     console.error('Lead résumé submit error:', error);

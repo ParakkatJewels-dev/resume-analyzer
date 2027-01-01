@@ -301,7 +301,7 @@ const VideoInterview = () => {
     return (
       <Shell>
         <Notice icon={CheckCircle2} tone="text-emerald-600" title="Interview complete">
-          Thank you{info?.name ? `, ${info.name}` : ''}. Your answers for {info?.jobTitle} have been received. Our team will review them and contact you. You can close this page.
+          Thank you. Your answers for {info?.jobTitle} have been received. Our team will review them and contact you. You can close this page.
         </Notice>
       </Shell>
     );
@@ -312,7 +312,7 @@ const VideoInterview = () => {
     return (
       <Shell>
         <Card>
-          <h2 className="text-xl font-semibold">Hello{info.name ? ` ${info.name}` : ''}</h2>
+          <h2 className="text-xl font-semibold">Hello</h2>
           <p className="text-sm leading-relaxed mt-2">
             This is your video interview for <strong>{info.jobTitle}</strong>. It takes about {minutes} minutes. Please finish it by{' '}
             {new Date(info.expiresAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}.

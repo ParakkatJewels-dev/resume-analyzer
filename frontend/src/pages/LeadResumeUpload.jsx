@@ -96,7 +96,7 @@ const LeadResumeUpload = () => {
           <CheckCircle2 className="mx-auto text-emerald-500 mb-3" size={34} />
           <h2 className="text-sm font-bold uppercase tracking-widest">Résumé received</h2>
           <p className="text-[11px] text-slate-500 mt-2 tracking-wide leading-relaxed">
-            Thank you{lead?.name ? `, ${lead.name}` : ''}! Your résumé for <strong className="text-[#c5a880]">{lead?.jobTitle}</strong> is in and our team is reviewing it. We'll be in touch.
+            Thank you! Your résumé for <strong className="text-[#c5a880]">{lead?.jobTitle}</strong> is in and our team is reviewing it. We'll be in touch.
           </p>
           <Link to="/careers" className="inline-flex items-center gap-1 text-[10px] uppercase tracking-widest text-[#c5a880] mt-5 hover:underline">Browse more roles <ArrowRight size={12} /></Link>
         </div>
@@ -108,7 +108,7 @@ const LeadResumeUpload = () => {
     <Shell>
       <div className="bg-white/80 dark:bg-[#151210]/80 border luxury-border-thin p-8">
         <p className="text-[11px] text-slate-500 tracking-wide leading-relaxed text-center mb-6">
-          Hi{lead?.name ? ` ${lead.name}` : ''} — thanks for your interest in <strong className="text-[#c5a880]">{lead?.jobTitle}</strong>. Please share your résumé to complete your application.
+          Hi, thanks for your interest in <strong className="text-[#c5a880]">{lead?.jobTitle}</strong>. Please share your résumé to complete your application.
         </p>
         <form onSubmit={submit} className="space-y-4">
           <button

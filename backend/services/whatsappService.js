@@ -4,7 +4,7 @@
 //
 // REQUIRED template shape (the admin creates + gets this approved by Meta, then
 // puts its name in Settings). It must have exactly THREE body variables, in order:
-//   {{1}} = candidate name   {{2}} = job title   {{3}} = résumé upload link
+//   {{1}} = greeting ("there")   {{2}} = job title   {{3}} = résumé upload link
 // e.g. body: "Hi {{1}}! Thanks for your interest in {{2}} at Parakkat Jewels.
 //             Please share your résumé here to complete your application: {{3}}"
 // We initiate outside WhatsApp's 24h window, so a pre-approved template is
@@ -14,7 +14,6 @@ const axios = require('axios');
 const crypto = require('crypto');
 
 const TEMPLATE_LANG = 'en_US'; // change if the approved template is another locale
-const MAX_MEDIA_BYTES = 10 * 1024 * 1024; // 10 MB — same cap as résumé uploads
 
 const isConfigured = (settings) =>
   Boolean(settings && settings.whatsappAccessToken && settings.whatsappPhoneNumberId && settings.whatsappTemplateName);
@@ -47,26 +46,28 @@ const buildTemplateBody = ({ templateName, to, name, jobTitle, uploadUrl }) => (
  * Send the résumé-request template message. Never throws.
  * @returns {{ sent: boolean, skipped?: string, error?: string }}
  */
-async function sendResumeRequest(settings, { toPhone, name, jobTitle, uploadUrl }) {
+async function sendResumeRequest(settings, { toPhone, jobTitle, uploadUrl }) {
   if (!isConfigured(settings)) return { sent: false, skipped: 'not_configured' };
-  return sendTemplate(settings, settings.whatsappTemplateName, { toPhone, name, jobTitle, uploadUrl });
+  return sendTemplate(settings, settings.whatsappTemplateName, { toPhone, jobTitle, uploadUrl });
 }
 
 // Video-interview invite. Needs its own approved template with the same three
-// variables: {{1}} name, {{2}} job title, {{3}} interview link. Never throws.
-async function sendInterviewInvite(settings, { toPhone, name, jobTitle, link }) {
+// variables: {{1}} greeting, {{2}} job title, {{3}} interview link. Never throws.
+async function sendInterviewInvite(settings, { toPhone, jobTitle, link }) {
   if (!settings?.whatsappAccessToken || !settings.whatsappPhoneNumberId || !settings.whatsappInterviewTemplateName) {
     return { sent: false, skipped: 'not_configured' };
   }
-  return sendTemplate(settings, settings.whatsappInterviewTemplateName, { toPhone, name, jobTitle, uploadUrl: link });
+  return sendTemplate(settings, settings.whatsappInterviewTemplateName, { toPhone, jobTitle, uploadUrl: link });
 }
 
-async function sendTemplate(settings, templateName, { toPhone, name, jobTitle, uploadUrl }) {
+// {{1}} is always the neutral "there": the number may now belong to someone else,
+// so the message must not tell them who applied.
+async function sendTemplate(settings, templateName, { toPhone, jobTitle, uploadUrl }) {
   const to = normalizePhone(toPhone);
   if (!to) return { sent: false, skipped: 'no_phone' };
 
   const version = settings.metaGraphVersion || 'v21.0';
-  const body = buildTemplateBody({ templateName, to, name, jobTitle, uploadUrl });
+  const body = buildTemplateBody({ templateName, to, jobTitle, uploadUrl });
 
   try {
     const res = await axios.post(
@@ -84,7 +85,7 @@ async function sendTemplate(settings, templateName, { toPhone, name, jobTitle, u
 }
 
 // ---------------------------------------------------------------------------
-//  Inbound webhook (candidate replies with their résumé in the WhatsApp chat)
+//  Inbound webhook (messages sent to our WhatsApp number)
 // ---------------------------------------------------------------------------
 
 // True inbound is possible once the app secret + verify token are set.
@@ -106,43 +107,12 @@ function parseInboundMessages(body) {
   for (const entry of (body && body.entry) || []) {
     for (const change of entry.changes || []) {
       const value = change.value || {};
-      const contactName = value.contacts?.[0]?.profile?.name || '';
       for (const m of value.messages || []) {
-        const media = m.document || m.image || null;
-        out.push({
-          from: m.from,
-          type: m.type,
-          mediaId: media ? media.id : null,
-          mime: media ? media.mime_type || '' : '',
-          filename: (m.document && m.document.filename) || '',
-          text: (m.text && m.text.body) || '',
-          contactName,
-        });
+        out.push({ from: m.from, type: m.type, phoneNumberId: value.metadata?.phone_number_id || '' });
       }
     }
   }
   return out;
-}
-
-// Download a media object by id: resolve its short-lived URL, then fetch the
-// bytes (both calls need the bearer token). Caps at MAX_MEDIA_BYTES.
-async function downloadMedia(settings, mediaId) {
-  const version = settings.metaGraphVersion || 'v21.0';
-  const token = settings.whatsappAccessToken;
-  const meta = await axios.get(`https://graph.facebook.com/${version}/${mediaId}`, {
-    headers: { Authorization: `Bearer ${token}` }, timeout: 15000,
-  });
-  const url = meta.data && meta.data.url;
-  const mime = (meta.data && meta.data.mime_type) || '';
-  if (!url) throw new Error('WhatsApp media URL missing');
-  const file = await axios.get(url, {
-    headers: { Authorization: `Bearer ${token}` },
-    responseType: 'arraybuffer',
-    timeout: 30000,
-    maxContentLength: MAX_MEDIA_BYTES,
-    maxBodyLength: MAX_MEDIA_BYTES,
-  });
-  return { buffer: Buffer.from(file.data), mime: mime || file.headers['content-type'] || '' };
 }
 
 // Free-form text reply. Allowed only inside the 24h customer-service window
@@ -167,5 +137,5 @@ async function sendText(settings, toPhone, text) {
 
 module.exports = {
   isConfigured, isInboundConfigured, sendResumeRequest, sendInterviewInvite, normalizePhone, buildTemplateBody,
-  verifyWebhookSignature, parseInboundMessages, downloadMedia, sendText,
+  verifyWebhookSignature, parseInboundMessages, sendText,
 };

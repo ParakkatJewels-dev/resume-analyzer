@@ -158,8 +158,8 @@ const IntegrationsPanel = () => {
         <span>
           This needs a Meta developer App with the <strong>leads_retrieval</strong> and <strong>whatsapp_business_messaging</strong> permissions
           (App Review + Business Verification), the Page's Lead-Gen ToS accepted, and an approved WhatsApp template with 3 body
-          variables: <em>{'{{1}}'} name</em>, <em>{'{{2}}'} role</em>, <em>{'{{3}}'} upload link</em>. For candidates to <strong>reply with their résumé in-chat</strong>,
-          also set the App Secret + verify token below and subscribe the webhook to <code>messages</code>. Full steps: <strong>WHATSAPP_SETUP.md</strong>.
+          variables: <em>{'{{1}}'} greeting</em> (always “there”), <em>{'{{2}}'} role</em>, <em>{'{{3}}'} upload link</em>. Résumés arrive through the private upload link. Files sent in the chat are <strong>never attached</strong>; to have the bot
+          point people to the link, set the App Secret + verify token below and subscribe the webhook to <code>messages</code>. Full steps: <strong>WHATSAPP_SETUP.md</strong>.
           Until then, use Meta's Lead Ads Testing Tool + a WhatsApp test number.
         </span>
       </div>
@@ -229,7 +229,7 @@ const IntegrationsPanel = () => {
           </Field>
         </div>
 
-        {/* Inbound webhook — the "reply with your résumé in chat" flow */}
+        {/* Inbound webhook — tells anyone who sends a file to use their link */}
         <div className="mt-3 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/40 border border-slate-200/70 dark:border-darkBorder/70">
           <div className="flex items-center justify-between gap-2 mb-1">
             <span className="text-[10px] font-semibold text-slate-500 uppercase tracking-wide">Callback URL — paste into Meta → WhatsApp → Configuration → Webhook (subscribe to <em>messages</em>)</span>

@@ -738,54 +738,6 @@ const CandidateRepo = {
     return data ? toApi(data) : null;
   },
 
-  // Find the lead candidate a WhatsApp résumé reply belongs to, by sender phone.
-  // Scans only the small "awaiting a résumé" subset (résumé null, source Lead/Sheet)
-  // and matches on digits — exact first, then last-10-digit suffix (handles a
-  // stored "+91 98765 43210" vs an inbound "919876543210"). Most-recent wins.
-  async findPendingLeadByPhone(rawPhone) {
-    const norm = (p) => String(p || '').replace(/\D/g, '');
-    const target = norm(rawPhone);
-    if (!target) return null;
-    const { data, error } = await getClient()
-      .from(TABLE)
-      .select('id, name, phone, job_id, resume_upload_token')
-      .is('resume_url', null)
-      .is('deleted_at', null)
-      .in('source', ['Lead', 'Sheet'])
-      .order('resume_requested_at', { ascending: false, nullsFirst: false })
-      .order('created_at', { ascending: false })
-      .limit(500);
-    if (error) throw error;
-    const rows = data || [];
-    const tsuf = target.slice(-10);
-    let m = rows.find((r) => norm(r.phone) === target);
-    if (!m && tsuf.length >= 8) m = rows.find((r) => norm(r.phone).slice(-10) === tsuf);
-    if (!m) return null;
-    return { _id: m.id, name: m.name, jobId: m.job_id, resumeUploadToken: m.resume_upload_token };
-  },
-
-  // Attach a résumé to a lead by id and REQUEUE analysis. Idempotent: only fills
-  // an EMPTY résumé slot (resume_url is null), so a duplicate inbound message
-  // can't overwrite an already-received résumé or re-queue paid analysis.
-  async attachResumeById(id, resumeUrl) {
-    const { data, error } = await getClient()
-      .from(TABLE)
-      .update({
-        resume_url: resumeUrl,
-        analysis_status: 'pending',
-        analysis_error: null,
-        resume_submitted_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', id)
-      .is('resume_url', null)
-      .is('deleted_at', null)
-      .select('*')
-      .maybeSingle();
-    if (error) throw error;
-    return data ? toApi(data) : null;
-  },
-
   // Mark that the résumé-request WhatsApp message was sent.
   async markResumeRequested(id) {
     const { error } = await getClient()
