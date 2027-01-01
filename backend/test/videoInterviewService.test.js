@@ -77,7 +77,7 @@ test('scoring reuses saved transcripts and gives up after the last attempt', asy
   mock.method(Repo, 'listAnswers', async () => [{ question_index: 0, transcript: 'saved', video_path: 'a' }, { question_index: 1, transcript: null, video_path: 'b' }]);
   mock.method(Repo, 'listEvents', async () => []);
   mock.method(Repo, 'updateAnswer', async () => {});
-  mock.method(Storage, 'download', async () => ({}));
+  mock.method(Storage, 'download', async () => ({ buffer: Buffer.alloc(2000), mime: 'video/webm' }));
   mock.method(Ai, 'transcriptionTarget', () => ({}));
   const transcribe = mock.method(Ai, 'transcribe', async () => 'fresh');
   const evaluate = mock.method(Ai, 'evaluate', async () => ({ score: 75, evaluation: {} }));
@@ -116,7 +116,7 @@ test('scoring pauses between answers and keeps what is finished', async () => {
   mock.method(Repo, 'listAnswers', async () => [0, 1].map((i) => ({ question_index: i, transcript: null, video_path: `p${i}` })));
   mock.method(Repo, 'listEvents', async () => []);
   const saved = mock.method(Repo, 'updateAnswer', async () => {});
-  mock.method(Storage, 'download', async () => ({}));
+  mock.method(Storage, 'download', async () => ({ buffer: Buffer.alloc(2000), mime: 'video/webm' }));
   mock.method(Ai, 'transcriptionTarget', () => ({}));
   mock.method(Ai, 'transcribe', async () => 'text');
   const evaluate = mock.method(Ai, 'evaluate', async () => ({ score: 1, evaluation: {} }));
@@ -159,4 +159,22 @@ test('a lost answer is explained to staff and kept away from the AI', async () =
   assert.doesNotMatch(ai.mock.calls[0].arguments[1], /Second one/);
   assert.match(ai.mock.calls[0].arguments[1], /Mentions a refund/); // the job's own guidance and weights were used
   assert.doesNotMatch(JSON.stringify(done), /reject/i);
+});
+
+test('a recording of a few bytes is a lost answer: never sent to the AI, never a zero', async () => {
+  mock.restoreAll();
+  const saved = [];
+  mock.method(Repo, 'update', async (_, patch) => { saved.push(patch); return patch; });
+  mock.method(Repo, 'updateAnswer', async () => ({}));
+  mock.method(require('../models/settingsRepo'), 'get', async () => ({}));
+  mock.method(require('../models/jobRepo'), 'findById', async () => ({ title: 'Synthetic', requiredSkills: [] }));
+  mock.method(Repo, 'listAnswers', async () => [{ question_index: 0, transcript: null, video_path: 'tiny' }]);
+  mock.method(Repo, 'listEvents', async () => [{ type: 'mic_lost', question_index: 0, duration_ms: 0 }]);
+  mock.method(Ai, 'transcriptionTarget', () => ({}));
+  mock.method(require('../services/interviewStorage'), 'download', async () => ({ buffer: Buffer.alloc(5), mime: 'video/webm' }));
+  const transcribe = mock.method(Ai, 'transcribe', async () => 'invented');
+  await Interviews.handleEvaluation({ ...queued, status: 'submitted', questions: ['Only one?'] });
+  assert.equal(transcribe.mock.callCount(), 0);
+  assert.deepEqual([saved.at(-1).status, saved.at(-1).score], ['completed', null]);
+  assert.match(saved.at(-1).last_error, /Question 1 could not be recorded/);
 });

@@ -139,6 +139,8 @@ async function sendInvite(row) {
 
 // Returns 'paused' when told to stop; finished transcripts are already saved, so
 // the next run carries on from there.
+const MIN_RECORDING_BYTES = 1000;
+
 async function evaluateInterview(row, { shouldStop = () => false } = {}) {
   const [settings, job, answers, events] = await Promise.all([
     SettingsRepo.get(), JobRepo.findById(row.job_id), Repo.listAnswers(row.id), Repo.listEvents(row.id),
@@ -155,7 +157,9 @@ async function evaluateInterview(row, { shouldStop = () => false } = {}) {
     let transcript = answer.transcript;
     if (transcript === null && answer.video_path) {
       if (shouldStop()) return 'paused';
-      transcript = await InterviewAi.transcribe(settings, await Storage.download(answer.video_path));
+      const recording = await Storage.download(answer.video_path);
+      // A broken recorder can leave a few bytes: nothing to send to the AI.
+      transcript = recording.buffer.length < MIN_RECORDING_BYTES ? '' : await InterviewAi.transcribe(settings, recording);
       // Saved one by one, so a retry never pays for the same answer twice.
       await Repo.updateAnswer(row.id, answer.question_index, { transcript });
     }

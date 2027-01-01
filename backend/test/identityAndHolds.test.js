@@ -956,7 +956,7 @@ test('AI ceiling: running out between two answers keeps the finished transcript 
   mock.method(InterviewRepo, 'listEvents', async () => []);
   mock.method(InterviewRepo, 'updateAnswer', async (_, i, patch) => Object.assign(answers[i], patch));
   mock.method(InterviewRepo, 'update', async (id, patch) => { updates.push(patch); return { id, ...patch }; });
-  mock.method(InterviewStorage, 'download', async () => ({ buffer: Buffer.from('x'), mime: 'video/webm' }));
+  mock.method(InterviewStorage, 'download', async () => ({ buffer: Buffer.alloc(2000), mime: 'video/webm' }));
   const row = { id: 'i1', job_id: 'j1', attempts: 4, questions: ['Q1', 'Q2'], config: {}, score: 70 };
   await Interviews.handleEvaluation(row); // even on the last attempt
   assert.deepEqual(answers.map((x) => x.transcript), ['hello', null]);
@@ -988,7 +988,7 @@ test('AI ceiling: an interview offered while it is reached uses the recruiter\'s
 test('AI ceiling: interviews, job posters and matching stop at it too', async () => {
   const ai = withAi('0');
   const settings = { aiApiKey: 'sk-fake', aiProvider: 'openai' };
-  await assert.rejects(Ai.transcribe(settings, { buffer: Buffer.from('x'), mime: 'video/webm' }), { code: 'AI_BUDGET' });
+  await assert.rejects(Ai.transcribe(settings, { buffer: Buffer.alloc(2000), mime: 'video/webm' }), { code: 'AI_BUDGET' });
   await assert.rejects(Ai.evaluate(settings, JOB, ['Q'], ['A']), { code: 'AI_BUDGET' });
   await assert.rejects(AI.extractJobFromText('We are hiring', { apiKey: 'sk-fake' }), { code: 'AI_BUDGET' });
   assert.equal(await require('../services/embeddingService').embedJob(JOB), null);

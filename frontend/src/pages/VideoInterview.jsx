@@ -20,6 +20,8 @@ const VIDEO_BEHIND_MS = 3000; // the video stopped this long before the sound di
 const MIN_ANSWER_MS = 3000; // less than this left = time is up
 const STOP_WAIT_MS = 4000; // how long the browser may take to close a recording
 const FIRST_DATA_MS = 3000; // a healthy recorder delivers its first part within this
+const MIN_BYTES = 4000; // less than half a second of sound: a broken recorder can still send a few bytes
+const RECOVER_MIN_MS = 10000; // less time left than this is not worth a second try
 
 const canRecord = () => Boolean(navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
 // Phones can cut off the microphone mid-interview (a call, another app). The
@@ -81,6 +83,7 @@ const VideoInterview = () => {
   const streamRef = useRef(null);
   const proctorRef = useRef(null);
   const recordingRef = useRef(null); // { stop } while an answer is being recorded
+  const recoveredRef = useRef(-1); // the question that already had its second try
   const formatRef = useRef(0); // which video format to try first
   const answerRef = useRef(null); // { blob, type, durationMs } kept until it is saved
 
@@ -147,11 +150,19 @@ const VideoInterview = () => {
     attachVideo(videoRef.current);
   }, [attachVideo, deviceLost]);
 
+  // Close the old camera and microphone before opening new ones. Opened the other
+  // way round, some phones cut off the new microphone together with the old one.
+  const reopen = useCallback(async () => {
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
+    takeStream(await openCamera());
+  }, [takeStream]);
+
   const startCamera = useCallback(async () => {
     setError('');
     setCamera('starting');
     try {
-      takeStream(await openCamera());
+      await reopen();
       proctorRef.current ??= new Proctor({
         send: (events) => send('/events', { events }),
         onStatus: setTracking,
@@ -167,7 +178,7 @@ const VideoInterview = () => {
         NotReadableError: 'Your camera is being used by another app. Close it and try again.',
       }[err.name] || 'Could not start the camera. Please try again.');
     }
-  }, [send, attachVideo, takeStream]);
+  }, [send, attachVideo, reopen]);
 
   // Microphone test, plus a way forward if a check never passes on this device.
   useEffect(() => {
@@ -246,14 +257,28 @@ const VideoInterview = () => {
     }
   };
 
+  // The recording is over. With nothing usable in it and time left, the person
+  // gets one more try at the same question, after checking the microphone.
+  const saveOrRetry = () => {
+    const canRetry = !answerRef.current && recoveredRef.current !== index
+      && timing.current.ends - performance.now() > RECOVER_MIN_MS;
+    if (!canRetry) { saveRef.current(); return; }
+    recoveredRef.current = index;
+    proctorRef.current?.stop().catch(() => {});
+    setQuestion('');
+    setError('We could not hear you. Close other apps that may be using the microphone, turn it on again and continue. You will get the same question, and its time is still running.');
+    setPhase('check');
+  };
+
   // One recording of some tracks. `last` is when it last delivered anything.
   const startPart = (tracks, formats, options, onData) => {
     const type = formats.find((f) => MediaRecorder.isTypeSupported(f));
     const recorder = new MediaRecorder(new MediaStream(tracks), { ...(type ? { mimeType: type } : {}), ...options });
-    const part = { recorder, chunks: [], last: 0, stopped: false };
+    const part = { recorder, chunks: [], bytes: 0, last: 0, stopped: false };
     recorder.ondataavailable = (e) => {
       if (!e.data.size) return;
       part.chunks.push(e.data);
+      part.bytes += e.data.size;
       part.last = performance.now();
       onData();
     };
@@ -271,7 +296,8 @@ const VideoInterview = () => {
     let endedAt = null;
     let waiting = null;
     let finished = false;
-    const onData = () => { if (!finished) setLive(true); };
+    const hasData = () => parts.some((part) => part.bytes >= MIN_BYTES);
+    const onData = () => { if (!finished && hasData()) setLive(true); };
     // After a failure, try another video format first.
     const formats = [...FORMATS.slice(formatRef.current), ...FORMATS];
     const video = startPart(stream.getTracks(), formats, { videoBitsPerSecond: 400000, audioBitsPerSecond: 64000 }, onData);
@@ -285,11 +311,11 @@ const VideoInterview = () => {
       clearTimeout(waiting);
       clearTimeout(firstData);
       recordingRef.current = null;
-      const videoFailed = !video.chunks.length || (sound && sound.last - video.last > VIDEO_BEHIND_MS);
-      const best = videoFailed && sound?.chunks.length ? sound : video;
+      const videoFailed = video.bytes < MIN_BYTES || (sound && sound.last - video.last > VIDEO_BEHIND_MS);
+      const best = videoFailed && sound?.bytes >= MIN_BYTES ? sound : video;
       const type = best.type();
       const blob = new Blob(best.chunks, { type });
-      if (blob.size) answerRef.current = { blob, type, durationMs: Math.round((endedAt ?? performance.now()) - began) };
+      if (best.bytes >= MIN_BYTES) answerRef.current = { blob, type, durationMs: Math.round((endedAt ?? performance.now()) - began) };
       if (videoFailed) formatRef.current = (formatRef.current + 1) % FORMATS.length;
       if (streamRef.current && (videoFailed || !micWorks(streamRef.current))) { // tell the reviewer why
         proctorRef.current?.add(micWorks(streamRef.current) ? 'camera_lost' : 'mic_lost', 0);
@@ -299,7 +325,7 @@ const VideoInterview = () => {
         setHeard(false);
         setWaited(false);
       }
-      saveRef.current();
+      saveOrRetry();
     };
     const stopParts = () => parts.forEach(({ recorder }) => {
       try { if (recorder.state !== 'inactive') recorder.stop(); } catch { /* the timeout saves it */ }
@@ -316,17 +342,17 @@ const VideoInterview = () => {
     // Nothing arrives from either recorder: start again with a newly opened
     // camera and microphone, and give the lost time back.
     const firstData = setTimeout(async () => {
-      if (finished || waiting || parts.some((part) => part.chunks.length)) return;
+      if (finished || waiting || hasData()) return;
       if (attempt > 1) { stop(); return; }
       finished = true;
       recordingRef.current = null;
       formatRef.current = (formatRef.current + 1) % FORMATS.length;
       stopParts();
       try {
-        takeStream(await openCamera());
+        await reopen();
         timing.current.ends += performance.now() - began;
         recordRef.current(attempt + 1);
-      } catch { deviceLost('mic_lost'); saveRef.current(); }
+      } catch { deviceLost('mic_lost'); saveOrRetry(); }
     }, FIRST_DATA_MS);
     for (const part of parts) {
       // One of them ending by itself does not end the answer.
@@ -345,14 +371,14 @@ const VideoInterview = () => {
     try {
       if (!micWorks(streamRef.current)) {
         const began = performance.now();
-        takeStream(await openCamera());
+        await reopen();
         setCamera('on');
         timing.current.ends += performance.now() - began;
       }
       record();
     } catch { // no camera or microphone, or this browser refused to record
       deviceLost(micWorks(streamRef.current) ? 'camera_lost' : 'mic_lost');
-      save();
+      saveOrRetry();
     }
   };
 
@@ -367,7 +393,7 @@ const VideoInterview = () => {
     setBusy(true);
     setError('');
     if (!micWorks(streamRef.current)) { // before the question is shown, so no time is lost
-      try { takeStream(await openCamera()); } catch { /* checked below */ }
+      try { await reopen(); } catch { /* checked below */ }
       if (!micWorks(streamRef.current)) {
         deviceLost('mic_lost');
         setError('Your microphone stopped working. Close other apps that may be using it, then turn it on again.');
@@ -412,7 +438,9 @@ const VideoInterview = () => {
   useEffect(() => {
     if (phase !== 'recording') return undefined;
     let silent = 0;
+    let counted = null;
     const timer = setInterval(() => {
+      if (counted !== streamRef.current) { counted = streamRef.current; silent = 0; } // a new microphone starts afresh
       silent = streamRef.current && !micWorks(streamRef.current) ? silent + 1 : 0;
       if (silent === 4) deviceLost('mic_lost');
     }, 1000);
