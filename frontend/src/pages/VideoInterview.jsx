@@ -16,6 +16,7 @@ import { Proctor } from '../utils/proctor';
 // VP8 first: cheap to encode on low-end phones. Safari only offers MP4.
 const FORMATS = ['video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4'];
 const MIN_ANSWER_MS = 3000; // less than this left = time is up
+const STOP_WAIT_MS = 4000; // how long the browser may take to close a recording
 
 const canRecord = () => Boolean(navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
 const messageOf = (err, fallback) => err.response?.data?.message || fallback;
@@ -57,11 +58,12 @@ const VideoInterview = () => {
   const [heard, setHeard] = useState(false);
   const [waited, setWaited] = useState(false);
   const [tracking, setTracking] = useState('loading');
+  const [finishing, setFinishing] = useState(false);
 
   const videoRef = useRef(null);
   const streamRef = useRef(null);
   const proctorRef = useRef(null);
-  const recorderRef = useRef(null);
+  const recordingRef = useRef(null); // { stop } while an answer is being recorded
   const answerRef = useRef(null); // { blob, type, durationMs } kept until it is saved
 
   const load = useCallback(async () => {
@@ -82,7 +84,7 @@ const VideoInterview = () => {
   // Release the camera when leaving the page.
   useEffect(() => () => {
     proctorRef.current?.destroy();
-    if (recorderRef.current?.state === 'recording') recorderRef.current.stop();
+    recordingRef.current?.stop();
     streamRef.current?.getTracks().forEach((t) => t.stop());
   }, []);
 
@@ -118,7 +120,7 @@ const VideoInterview = () => {
         proctorRef.current?.add('camera_lost', 0);
         streamRef.current = null;
         setCamera('off');
-        if (recorderRef.current?.state === 'recording') recorderRef.current.stop();
+        if (recordingRef.current) recordingRef.current.stop();
         else setPhase((p) => (p === 'ready' ? 'check' : p));
       });
       proctorRef.current ??= new Proctor({
@@ -223,13 +225,34 @@ const VideoInterview = () => {
     const chunks = [];
     const began = performance.now();
     recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
-    recorder.onstop = () => {
+    let endedAt = null;
+    let waiting = null;
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(waiting);
+      recordingRef.current = null;
       const plain = (recorder.mimeType || type || 'video/webm').split(';')[0];
-      answerRef.current = { blob: new Blob(chunks, { type: plain }), type: plain, durationMs: Math.round(performance.now() - began) };
+      const blob = new Blob(chunks, { type: plain });
+      if (blob.size) answerRef.current = { blob, type: plain, durationMs: Math.round((endedAt ?? performance.now()) - began) };
+      else proctorRef.current?.add('camera_lost', 0); // nothing was recorded: tell the reviewer why
       saveRef.current();
     };
+    // A recorder can be paused by the browser, or never confirm that it stopped.
+    // The answer is saved from the parts received so far, whatever it does.
+    const stop = () => {
+      if (finished || waiting) return;
+      endedAt = performance.now();
+      setFinishing(true);
+      waiting = setTimeout(finish, STOP_WAIT_MS);
+      try { if (recorder.state !== 'inactive') recorder.stop(); } catch { /* the timeout saves it */ }
+    };
+    recorder.onstop = finish;
+    recorder.onerror = stop;
     recorder.start(1000);
-    recorderRef.current = recorder;
+    recordingRef.current = { stop };
+    setFinishing(false);
     proctorRef.current?.setRecording(true);
     setPhase('recording');
   };
@@ -267,9 +290,13 @@ const VideoInterview = () => {
       if (remaining > 0) return;
       clearInterval(timer);
       if (phase === 'recording') {
-        if (recorderRef.current?.state === 'recording') recorderRef.current.stop();
-      } else if (streamRef.current) recordRef.current();
-      else saveRef.current(); // the camera went away during preparation
+        recordingRef.current?.stop();
+      } else if (streamRef.current) {
+        try { recordRef.current(); } catch { // this browser refused to record
+          proctorRef.current?.add('camera_lost', 0);
+          saveRef.current();
+        }
+      } else saveRef.current(); // the camera went away during preparation
     };
     const timer = setInterval(tick, 200);
     tick();
@@ -451,7 +478,9 @@ const VideoInterview = () => {
         )}
       </div>
       {recording ? (
-        <Button onClick={() => recorderRef.current?.state === 'recording' && recorderRef.current.stop()} className="mt-5"><Square size={14} fill="currentColor" /> Finish answer</Button>
+        <Button onClick={() => recordingRef.current?.stop()} disabled={finishing} className="mt-5">
+          {finishing ? <Loader2 size={16} className="animate-spin" /> : <Square size={14} fill="currentColor" />} {finishing ? 'Finishing…' : 'Finish answer'}
+        </Button>
       ) : (
         <Button onClick={() => { timing.current.prepEnds = performance.now(); }} className="mt-5"><Mic size={16} /> Start answering now</Button>
       )}
