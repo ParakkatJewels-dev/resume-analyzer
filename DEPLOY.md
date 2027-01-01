@@ -6,7 +6,7 @@
 | Express API, résumé worker and WhatsApp queue | Vercel `parakkat-jewels/resume-analyzer-api`, root `backend` | `https://resume-analyzer-api-tau.vercel.app`, region `syd1` |
 | Database and private résumé files | Existing Supabase project | Postgres and the configured Storage bucket |
 
-Both Vercel projects use the same repository. The frontend uses the Vite preset, build command `npm run build`, output directory `dist`, and the SPA routes in `frontend/vercel.json`. The backend uses the Express preset and `backend/vercel.json`. The Vercel HTTP function imports `backend/server.js`. The separate `analysis` daemon runs `backend/worker.js` from `Dockerfile.worker`.
+Both Vercel projects use the same repository. The frontend uses the Vite preset, build command `npm run build`, output directory `dist`, and the SPA routes in `frontend/vercel.json`. The backend uses the Express preset and `backend/vercel.json`. The Vercel HTTP function imports `backend/server.js`, which also serves the scheduled résumé work described under [Hand off background work](#hand-off-background-work).
 
 ## Production configuration
 
@@ -35,19 +35,21 @@ Changes to API environment variables require a new API deployment. CLI-only `DAT
 
 ## Hand off background work
 
-The daemon claims one pending résumé at a time from Supabase. It handles OCR, scoring, periodic Meta lead polling and data retention. The manifest starts with **zero** instances so deploying the API alone cannot start a second production poller. The API also publishes bulk WhatsApp requests to the separate `whatsapp-resume-requests` queue. Its function processes a bounded page of leads per invocation and queues the next page.
+On Vercel, background work runs as **Vercel Cron** calls into the API, not as an always-on worker. An always-on `analysis` daemon (2 GB, 24/7) cost about $45 a month to analyse roughly one résumé a week, so it was removed in December 2026. The schedules in `backend/vercel.json` call `/api/internal/cron/<task>` on the production deployment:
 
-1. Inspect the old worker and let any active résumé, lead poll and bulk send finish. Disable the Render in-process worker with `RUN_WORKER=false` and redeploy Render. If the old worker is a standalone Render service, stop that worker instead. Confirm it stopped before enabling the Vercel daemon. New unclaimed résumés remain pending in Supabase through the handoff.
-2. With a Vercel CLI version that supports `daemons`, scale the API project's production worker to exactly one instance in Sydney and inspect readiness.
+| Task | Schedule (UTC) | Work |
+|---|---|---|
+| `analysis` | every 2 minutes | Reclaims abandoned claims, then analyses pending résumés one at a time until the queue is empty or about 200 seconds have passed. |
+| `leads` | every 5 minutes | Polls mapped Meta lead forms. Skipped until Meta is configured in Settings. |
+| `retention` | every 6 hours | Applies the retention window and empties Trash older than 30 days. |
 
-   ```sh
-   vercel daemons scale analysis syd1=1 --project resume-analyzer-api --scope parakkat-jewels
-   vercel daemons inspect analysis --project resume-analyzer-api --scope parakkat-jewels
-   ```
+Each call does one pass and exits, so nothing is billed between runs. A new résumé is analysed within about two minutes. The routes refuse every call without `Authorization: Bearer $CRON_SECRET`. Vercel adds that header itself, so set `CRON_SECRET` (a random value of 16 or more characters) in the API project's Production environment before deploying. Do **not** add a `daemons` block back to `vercel.json`. Vercel builds a container image for it on every deploy, and a scaled instance bills around the clock.
 
-3. Confirm one ready instance in `syd1`, zero in other regions, and a test résumé progressing from `pending` to a saved analysis. Include a scanned PDF or image to exercise the OCR worker. The health response covers the API and database. Worker readiness and a completed job verify the rest of the path.
+The API also publishes bulk WhatsApp requests to the separate `whatsapp-resume-requests` queue. Its function processes a bounded page of leads per invocation and queues the next page.
 
-The scaling override persists across deployments. Resetting the override restores the manifest's zero-instance setting. [Vercel daemon management](https://vercel.com/docs/cli/daemons#scale)
+To check the path, upload a test résumé and confirm it moves from `pending` to a saved analysis within a few minutes. Include a scanned PDF or image to exercise OCR. The API project's logs show each `GET /api/internal/cron/...` call.
+
+`backend/worker.js` and `Dockerfile.worker` still run the same jobs as one long-lived process for hosts with an always-on server, such as a VPS. Run at most one such worker, and remove the `crons` entries from the production deployment while it runs.
 
 ## Switch traffic and integrations
 
@@ -60,11 +62,7 @@ The scaling override persists across deployments. Resetting the override restore
 The previous production API origin is `https://resume-analyzer-vb6z.onrender.com`. The Render Blueprint is retained in `render.yaml`. It runs `npm ci` and `npm start` with root directory `backend`, and reports database connectivity at `/api/health`.
 
 1. Restore or resume the Render API with its existing production environment and `RUN_WORKER=false`. Verify database connectivity. Allow already accepted bulk WhatsApp pages on Vercel to drain before retiring their queue consumer.
-2. Scale the Vercel daemon to zero. Use the inspect command above and wait for zero running instances before re-enabling exactly one Render worker. Restore `RUN_WORKER=true` and redeploy Render for the original in-process setup, or start the previously configured standalone worker.
-
-   ```sh
-   vercel daemons scale analysis syd1=0 --project resume-analyzer-api --scope parakkat-jewels
-   ```
+2. Stop the Vercel cron work: remove the `crons` entries from `backend/vercel.json` and redeploy the API, or remove `CRON_SECRET` so every call is refused. Then restore `RUN_WORKER=true` and redeploy Render for the original in-process setup, or start the previously configured standalone worker.
 
 3. Restore the previous `VITE_API_URL` and redeploy the frontend, or roll back to the frontend deployment already built with that Render origin. Point the Meta webhook and any monitors back to Render. Verify the same authenticated requests, upload, worker result and configured callback. Both deployments use the existing Supabase rows and private files.
 

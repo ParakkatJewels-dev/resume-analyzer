@@ -10,17 +10,18 @@ _(code done)_ are already handled in the app — the action is yours (config/ops
 
 ### 1. Verify the API, worker and queue
 
-The Vercel projects split web traffic from OCR and AI processing. The `analysis`
-daemon and the Express API run in `syd1`. Supabase holds the résumé queue rows
-and private files. See the [production deployment and rollback guide](DEPLOY.md).
+The Express API runs in `syd1`. Vercel Cron calls it every 2 minutes to
+analyse pending résumés (OCR and AI), every 5 minutes for Meta leads and every
+6 hours for retention. There is no always-on worker on Vercel. Supabase holds
+the résumé queue rows and private files. See the
+[production deployment and rollback guide](DEPLOY.md).
 
 - [ ] Check the production API health response for `ok: true` and a connected
       database. Review function memory and duration for file parsing and uploads.
-- [ ] Use `vercel daemons inspect analysis --project resume-analyzer-api --scope parakkat-jewels`
-      to verify exactly one ready worker in Sydney. The repository default is
-      zero. The production scaling override enables the daemon. An increase in
-      the age of pending résumés or repeated daemon restarts warrants a check of
-      worker logs, OCR memory and AI quota.
+- [ ] Confirm `CRON_SECRET` is set in the API project's Production environment
+      and the project's Cron Jobs page lists the three schedules. An increase in
+      the age of pending résumés warrants a check of the
+      `/api/internal/cron/analysis` logs, OCR memory and AI quota.
 - [ ] Monitor delivery and retries on the separate `whatsapp-resume-requests`
       queue when bulk résumé requests are in use. Its consumer processes each
       page within the configured 300-second function duration before continuing
