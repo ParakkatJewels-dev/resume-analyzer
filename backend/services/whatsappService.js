@@ -84,6 +84,33 @@ async function sendTemplate(settings, templateName, { toPhone, jobTitle, uploadU
   }
 }
 
+// Register the saved number for Cloud API use. Meta only offers this through the
+// API: until it is done the number stays "Pending" and cannot send. This sends no
+// message. The PIN becomes the number's two-step verification PIN, so it is never
+// logged, stored or returned. Throws an Error with a user-facing `message`.
+async function activateNumber(settings, pin) {
+  const fail = (message, status = 400) => Object.assign(new Error(message), { status, friendly: true });
+  if (typeof pin !== 'string' || !/^\d{6}$/.test(pin)) throw fail('Enter a 6-digit PIN.');
+  if (!settings?.whatsappAccessToken) throw fail('Save the WhatsApp access token first.');
+  if (!/^\d+$/.test(settings.whatsappPhoneNumberId || '')) throw fail('Save the Phone number ID first (digits only).');
+
+  const url = `https://graph.facebook.com/${settings.metaGraphVersion || 'v21.0'}/${settings.whatsappPhoneNumberId}`;
+  const opts = { headers: { Authorization: `Bearer ${settings.whatsappAccessToken}`, 'Content-Type': 'application/json' }, timeout: 15000 };
+  try {
+    const { data } = await axios.get(`${url}?fields=status,verified_name`, opts);
+    const name = data?.verified_name || '';
+    // Registering again would count against Meta's limit of 10 tries in 72 hours.
+    if (data?.status === 'CONNECTED') return { name, already: true };
+    const res = await axios.post(`${url}/register`, { messaging_product: 'whatsapp', pin }, opts);
+    if (res.data?.success !== true) throw fail('Meta did not confirm the activation. Check the number in WhatsApp Manager before trying again.', 502);
+    return { name, already: false };
+  } catch (err) {
+    if (err.friendly) throw err;
+    const reason = err.response?.data?.error?.message;
+    throw fail(reason ? `Meta refused: ${reason}` : 'Could not reach Meta, so the result is unknown. Check the number in WhatsApp Manager before trying again.', 502);
+  }
+}
+
 // ---------------------------------------------------------------------------
 //  Inbound webhook (messages sent to our WhatsApp number)
 // ---------------------------------------------------------------------------
@@ -137,5 +164,5 @@ async function sendText(settings, toPhone, text) {
 
 module.exports = {
   isConfigured, isInboundConfigured, sendResumeRequest, sendInterviewInvite, normalizePhone, buildTemplateBody,
-  verifyWebhookSignature, parseInboundMessages, sendText,
+  verifyWebhookSignature, parseInboundMessages, sendText, activateNumber,
 };

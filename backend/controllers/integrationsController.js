@@ -2,6 +2,7 @@ const SettingsRepo = require('../models/settingsRepo');
 const JobRepo = require('../models/jobRepo');
 const AuditRepo = require('../models/auditRepo');
 const MetaLeads = require('../services/metaLeadsService');
+const WhatsApp = require('../services/whatsappService');
 const LeadIngestion = require('../services/leadIngestion');
 const SheetImport = require('../services/sheetImport');
 const GoogleSheets = require('../services/googleSheetsService');
@@ -89,6 +90,21 @@ exports.syncNow = async (req, res) => {
   } catch (err) {
     console.error('Meta sync error:', err);
     return res.status(500).json({ success: false, message: 'Server error running the sync.' });
+  }
+};
+
+// @desc    Activate (register) the saved WhatsApp number with Meta. Sends no message.
+// @route   POST /api/integrations/whatsapp/activate   body: { pin }
+// @access  Private (Admin)
+exports.activateWhatsApp = async (req, res) => {
+  try {
+    const { name, already } = await WhatsApp.activateNumber(await SettingsRepo.get(), req.body?.pin);
+    const label = name ? `"${name}"` : 'The number';
+    if (!already) AuditRepo.log(req.user, 'integration.whatsapp_activate', { entityType: 'settings', summary: 'Activated the WhatsApp number with Meta' });
+    return res.json({ success: true, message: already ? `${label} is already active. Nothing was changed.` : `${label} is activated.` });
+  } catch (err) {
+    if (!err.friendly) console.error('Activate WhatsApp error:', err.message);
+    return res.status(err.friendly ? err.status : 500).json({ success: false, message: err.friendly ? err.message : 'Server error activating the number.' });
   }
 };
 

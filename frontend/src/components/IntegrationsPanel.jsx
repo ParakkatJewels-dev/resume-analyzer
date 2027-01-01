@@ -25,6 +25,7 @@ const IntegrationsPanel = () => {
   const [waTemplate, setWaTemplate] = useState('');
   const [waVerify, setWaVerify] = useState('');
   const [waAppSecret, setWaAppSecret] = useState('');
+  const [waPin, setWaPin] = useState('');
 
   const [waInterviewTemplate, setWaInterviewTemplate] = useState('');
   const [transcriptionKey, setTranscriptionKey] = useState('');
@@ -101,6 +102,10 @@ const IntegrationsPanel = () => {
       flash('error', err.response?.data?.message || 'That did not work. Please try again.');
       return false;
     } finally { setBusy(''); }
+  };
+
+  const activateNumber = async () => {
+    if (await run('activateWa', () => api.post('/integrations/whatsapp/activate', { pin: waPin }))) setWaPin('');
   };
 
   const saveInterview = async () => {
@@ -243,6 +248,16 @@ const IntegrationsPanel = () => {
         <button onClick={saveWa} disabled={busy === 'saveWa'} className={`${btnPrimary} mt-3`}>
           {busy === 'saveWa' ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />} Save
         </button>
+
+        {/* One-time step for a number Meta shows as Pending */}
+        <div className="mt-4 pt-3 border-t border-slate-200/70 dark:border-darkBorder/70">
+          <Field label="Activate number (only if Meta shows it as Pending)" hint="Choose a 6-digit PIN and keep it somewhere safe. It is sent to Meta and not saved here. No message is sent to anyone.">
+            <input type="password" inputMode="numeric" maxLength={6} value={waPin} onChange={(e) => setWaPin(e.target.value.replace(/\D/g, ''))} placeholder="6-digit PIN" className={inputCls} autoComplete="new-password" />
+          </Field>
+          <button onClick={activateNumber} disabled={busy === 'activateWa' || waPin.length !== 6 || !cfg?.whatsappTokenMasked || !cfg?.whatsappPhoneNumberId} className={`${btnPrimary} mt-3`}>
+            {busy === 'activateWa' ? <Loader2 size={13} className="animate-spin" /> : <MessageCircle size={13} />} Activate number
+          </button>
+        </div>
       </div>
 
       {/* Live Google Sheet of leads */}

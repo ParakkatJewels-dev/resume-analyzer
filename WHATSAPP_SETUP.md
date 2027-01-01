@@ -73,6 +73,10 @@ Go to **Settings → Integrations** (Admin only) → **WhatsApp resume request**
 
 Save. The status should read **"Ready"** (outbound) once token + phone ID + template are set.
 
+**If Meta shows the number as Pending:** save the token and phone number ID, leave the template
+name blank so nothing can be sent yet, then choose a 6-digit PIN under **Activate number**. Keep
+the PIN safe: Meta asks for it if the number is ever registered again. It is not stored here.
+
 ---
 
 ## 4. Subscribe the inbound webhook
