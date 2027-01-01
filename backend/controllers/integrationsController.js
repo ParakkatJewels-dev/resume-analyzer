@@ -108,6 +108,20 @@ exports.activateWhatsApp = async (req, res) => {
   }
 };
 
+// @desc    Have Meta pass messages sent to the saved number on to this app. Sends no message.
+// @route   POST /api/integrations/whatsapp/connect-replies
+// @access  Private (Admin)
+exports.connectWhatsAppReplies = async (req, res) => {
+  try {
+    const { already } = await WhatsApp.connectReplies(await SettingsRepo.get());
+    if (!already) AuditRepo.log(req.user, 'integration.whatsapp_replies', { entityType: 'settings', summary: 'Connected WhatsApp replies with Meta' });
+    return res.json({ success: true, message: already ? 'Replies were already connected. Nothing was changed.' : 'Replies are connected.' });
+  } catch (err) {
+    if (!err.friendly) console.error('Connect replies error:', err.message);
+    return res.status(err.friendly ? err.status : 500).json({ success: false, message: err.friendly ? err.message : 'Server error connecting replies.' });
+  }
+};
+
 // @desc    Link (or with an empty url, unlink) a live Google Sheet to a job
 // @route   POST /api/integrations/google-sheet/link   body: { jobId, url }
 // @access  Private (Admin)

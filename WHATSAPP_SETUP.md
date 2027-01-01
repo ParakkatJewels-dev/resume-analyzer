@@ -96,10 +96,10 @@ In Meta: App → **WhatsApp → Configuration → Webhook → Edit**:
 
 **Publish the app** (App dashboard → Publish), otherwise Meta sends only test events.
 
-If the dashboard's **Test** button works but real replies never arrive, the app is probably
-not subscribed to the **Messaging account** that owns the number. In Business Settings, give
-the system user full access to the Messaging account as well as the WhatsApp account and the
-app, generate a new token, then subscribe the app with `POST /<messaging-account-id>/subscribed_apps`.
+Then click **Connect replies** in **Settings → Integrations**. It subscribes the app to the
+account the number is in, which Meta only offers through its API. Without it, real replies never
+arrive, even if the dashboard's **Test** button works. If Meta refuses, give the system user full
+access to the Messaging account and the app in Business Settings, then create a new token.
 Businesses using their own number report that this works without App Review.
 
 The panel's **"Inbound ready"** badge lights up once the verify token + app secret are saved.

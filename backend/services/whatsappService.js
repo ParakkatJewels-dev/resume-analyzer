@@ -111,6 +111,36 @@ async function activateNumber(settings, pin) {
   }
 }
 
+// Ask Meta to pass messages sent to the saved number on to this app. Setting the
+// callback address is not enough: the app must also be subscribed to the account the
+// number is in, and Meta only offers that through the API. The account comes from
+// the number itself, so no other number's account can be subscribed. Sends nothing.
+async function connectReplies(settings) {
+  const fail = (message, status = 400) => Object.assign(new Error(message), { status, friendly: true });
+  if (!isInboundConfigured(settings)) throw fail('Save the access token, app secret and verify token first.');
+  if (!/^\d+$/.test(settings.whatsappPhoneNumberId || '')) throw fail('Save the Phone number ID first (digits only).');
+
+  const root = `https://graph.facebook.com/${settings.metaGraphVersion || 'v21.0'}`;
+  const opts = { headers: { Authorization: `Bearer ${settings.whatsappAccessToken}` }, timeout: 15000 };
+  try {
+    const { data } = await axios.get(`${root}/${settings.whatsappPhoneNumberId}?fields=health_status`, opts);
+    const idsOf = (type) => (data?.health_status?.entities || []).filter((e) => e.entity_type === type && /^\d+$/.test(e.id)).map((e) => String(e.id));
+    const [account, ...others] = idsOf('WABA');
+    const [app] = idsOf('APP');
+    if (!account || others.length || !app) throw fail('Meta did not say which account this number is in, so nothing was changed.', 502);
+    const url = `${root}/${account}/subscribed_apps`;
+    const connected = async () => ((await axios.get(url, opts)).data?.data || []).some((a) => String(a.whatsapp_business_api_data?.id) === app);
+    if (await connected()) return { already: true };
+    await axios.post(url, {}, opts);
+    if (!(await connected())) throw fail('Meta did not confirm the connection. Nothing was sent to anyone.', 502);
+    return { already: false };
+  } catch (err) {
+    if (err.friendly) throw err;
+    const reason = err.response?.data?.error?.message;
+    throw fail(reason ? `Meta refused: ${reason}` : 'Could not reach Meta, so the result is unknown. It is safe to try again.', 502);
+  }
+}
+
 // ---------------------------------------------------------------------------
 //  Inbound webhook (messages sent to our WhatsApp number)
 // ---------------------------------------------------------------------------
@@ -178,5 +208,5 @@ async function sendText(settings, toPhone, text) {
 
 module.exports = {
   isConfigured, isInboundConfigured, sendResumeRequest, sendInterviewInvite, normalizePhone, buildTemplateBody,
-  verifyWebhookSignature, parseInboundMessages, downloadMedia, sendText, activateNumber,
+  verifyWebhookSignature, parseInboundMessages, downloadMedia, sendText, activateNumber, connectReplies,
 };

@@ -234,7 +234,7 @@ const IntegrationsPanel = () => {
           </Field>
         </div>
 
-        {/* Inbound webhook — tells anyone who sends a file to use their link */}
+        {/* Inbound webhook — files people send wait on the Leads page */}
         <div className="mt-3 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/40 border border-slate-200/70 dark:border-darkBorder/70">
           <div className="flex items-center justify-between gap-2 mb-1">
             <span className="text-[10px] font-semibold text-slate-500 uppercase tracking-wide">Callback URL — paste into Meta → WhatsApp → Configuration → Webhook (subscribe to <em>messages</em>)</span>
@@ -243,6 +243,10 @@ const IntegrationsPanel = () => {
             </span>
           </div>
           <code className="block text-[11px] text-slate-700 dark:text-slate-300 break-all select-all">{API_ORIGIN}/api/public/whatsapp/webhook</code>
+          <button onClick={() => run('connectWa', () => api.post('/integrations/whatsapp/connect-replies'))} disabled={busy === 'connectWa' || !cfg?.whatsappInboundConfigured || !cfg?.whatsappPhoneNumberId} className={`${btnPrimary} mt-2`}>
+            {busy === 'connectWa' ? <Loader2 size={13} className="animate-spin" /> : <MessageCircle size={13} />} Connect replies
+          </button>
+          <p className="text-[10px] text-slate-500 mt-1">The last step, after Meta accepts the address above. No message is sent to anyone.</p>
         </div>
 
         <button onClick={saveWa} disabled={busy === 'saveWa'} className={`${btnPrimary} mt-3`}>
