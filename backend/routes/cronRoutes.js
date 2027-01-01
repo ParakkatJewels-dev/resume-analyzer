@@ -2,7 +2,7 @@ const crypto = require('crypto');
 const express = require('express');
 const worker = require('../services/analysisWorker');
 
-// Scheduled résumé work, called by Vercel Cron on the schedules in vercel.json.
+// Scheduled background work, called by Vercel Cron on the schedules in vercel.json.
 // Each call does one bounded pass and returns, so nothing runs (or is billed)
 // between calls. This replaces the always-on `analysis` daemon on Vercel;
 // worker.js still runs the same jobs as a long-lived process on other hosts.
@@ -12,6 +12,8 @@ const TASKS = {
   analysis: () => worker.drainOnce(),
   leads: () => worker.leadPollingOnce(),
   retention: () => worker.retentionOnce(),
+  sheets: () => worker.sheetPollingOnce(),
+  interviews: () => worker.interviewsOnce(),
 };
 
 // Vercel sends `Authorization: Bearer $CRON_SECRET` with every cron call.

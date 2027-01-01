@@ -11,7 +11,7 @@ flowchart TD
   Sheet -->|read every 2 min| Worker
   Ads -->|Lead Ads poll, 5 min| Worker
   Worker -->|WhatsApp template| Lead([Candidate])
-  Lead -->|résumé in chat, or upload link| API
+  Lead -->|résumé by private upload link| API
   API --> DB[(Postgres)]
   API --> Files[(Private storage)]
   Worker -->|parse, score, rank| DB
@@ -29,7 +29,7 @@ flowchart TD
 | --- | --- | --- |
 | Frontend (React) | Staff dashboard, careers site, interview page | `frontend/src` |
 | API (Express) | Short requests only. Slow work becomes a database row. | `backend/server.js` |
-| Worker | Résumé scoring, sheet and lead polling, invites, interview scoring, clean-up | `backend/worker.js`, `services/analysisWorker.js` |
+| Worker | Résumé scoring, sheet and lead polling, invites, interview scoring, clean-up. On Vercel these are short scheduled runs; elsewhere one long-lived process. | `routes/cronRoutes.js`, `backend/worker.js`, `services/analysisWorker.js` |
 | Postgres (Supabase) | Data and the work queue | `backend/db/schema.sql` |
 | Storage (Supabase) | Private résumés and interview recordings | `services/interviewStorage.js` |
 
@@ -61,7 +61,7 @@ These are **flags for a person to review**. They never change the score or rejec
 | AI or WhatsApp outage | Up to 4 attempts with growing delays. Finished transcripts are kept, so a retry does not pay twice. | Failures show in **Video Interviews** as *Needs attention*. |
 | Large sheets | A ledger of hashed rows means each is imported once, even after a candidate is erased. At most 100 people are messaged per sync; the rest follow. | Nothing. |
 
-**Before running more than one worker**, add a lock around Meta lead polling and Google Sheet polling. Both assume a single worker and could otherwise import or message someone twice. Interviews are already safe.
+**Scheduled runs may overlap safely.** Interviews are leased row by row, each Google Sheet is locked while one run reads it, and the database rejects a Meta lead that was already stored. Each run stops starting work well before Vercel's 300-second limit. A stuck AI call is cut off and counts as a failed attempt.
 
 Other known limits:
 

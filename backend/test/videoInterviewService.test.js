@@ -110,3 +110,32 @@ test('a new link replaces the old one and repeats only the interrupted question'
   assert.equal(await Interviews.sendNewLink(row), null);
   assert.equal(removed.mock.callCount(), 1);
 });
+
+test('scoring pauses between answers and keeps what is finished', async () => {
+  mock.method(Repo, 'listAnswers', async () => [0, 1].map((i) => ({ question_index: i, transcript: null, video_path: `p${i}` })));
+  mock.method(Repo, 'listEvents', async () => []);
+  const saved = mock.method(Repo, 'updateAnswer', async () => {});
+  mock.method(Storage, 'download', async () => ({}));
+  mock.method(Ai, 'transcriptionTarget', () => ({}));
+  mock.method(Ai, 'transcribe', async () => 'text');
+  const evaluate = mock.method(Ai, 'evaluate', async () => ({ score: 1, evaluation: {} }));
+  await Interviews.handleEvaluation(
+    { ...queued, status: 'submitted', questions: ['Q1', 'Q2'] },
+    { shouldStop: () => saved.mock.callCount() === 1 });
+  assert.equal(saved.mock.callCount(), 1);
+  assert.equal(evaluate.mock.callCount(), 0);
+  assert.deepEqual(updates, [{ locked_at: null, attempts: 0 }]);
+});
+
+test('a stuck provider call becomes a failed attempt and finally gives up', async () => {
+  mock.method(Repo, 'listAnswers', async () => []);
+  mock.method(Repo, 'listEvents', async () => []);
+  mock.method(Ai, 'transcriptionTarget', () => ({}));
+  mock.method(Ai, 'evaluate', () => new Promise(() => {}));
+  const row = { ...queued, status: 'submitted', questions: ['Q1'] };
+  await Interviews.handleEvaluation(row, { hardStopAt: Date.now() + 20 });
+  assert.match(updates.at(-1).last_error, /too long/);
+  assert.ok(new Date(updates.at(-1).next_attempt_at) > new Date());
+  await Interviews.handleEvaluation({ ...row, attempts: 4 }, { hardStopAt: Date.now() + 20 });
+  assert.equal(updates.at(-1).status, 'failed');
+});

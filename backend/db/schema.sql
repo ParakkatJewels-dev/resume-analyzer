@@ -379,6 +379,7 @@ alter table jobs add column if not exists google_sheet_id text;
 alter table jobs add column if not exists google_sheet_gid text;
 alter table jobs add column if not exists google_sheet_synced_at timestamptz; -- null = first sync pending
 alter table jobs add column if not exists google_sheet_status text;           -- last outcome, shown to admins
+alter table jobs add column if not exists google_sheet_locked_at timestamptz; -- set while one run is reading it
 
 alter table settings add column if not exists google_service_account text not null default '';        -- encrypted JSON key
 alter table settings add column if not exists whatsapp_interview_template_name text not null default '';

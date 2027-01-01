@@ -318,24 +318,33 @@ async function runLeadPolling() {
 // --- Google Sheet leads --------------------------------------------------------
 const SHEET_POLL_INTERVAL_MS = 2 * 60 * 1000;
 
-async function runSheetPolling() {
-  try {
-    const settings = await SettingsRepo.get();
-    if (!settings.googleServiceAccount) return;
-    for (const job of await JobRepo.listWithGoogleSheet()) {
-      if (stopping) break;
-      try {
-        const { created, whatsappSent } = await SheetImport.syncGoogleSheet(settings, job);
-        if (created) console.log('[sheets] imported', { job: job._id, created, whatsappSent });
-      } catch (err) {
-        console.error('[sheets] sync failed for job', job._id, '-', err.message);
-      }
+// One pass over the linked sheets. No sheet is started and no message is sent
+// after `budgetMs`; the longest-waiting sheets go first next time.
+async function sheetPollingOnce({ budgetMs = 200000 } = {}) {
+  const stopAt = Date.now() + budgetMs;
+  const totals = { sheets: 0, created: 0, failed: 0 };
+  const settings = await SettingsRepo.get();
+  if (!settings.googleServiceAccount) return totals;
+  for (const job of await JobRepo.listWithGoogleSheet()) {
+    if (stopping || Date.now() >= stopAt) break;
+    try {
+      const summary = await SheetImport.syncGoogleSheet(settings, job, { stopAt });
+      if (!summary) continue; // another run has this sheet
+      totals.sheets += 1;
+      totals.created += summary.created;
+      if (summary.created) console.log('[sheets] imported', { job: job._id, created: summary.created, whatsappSent: summary.whatsappSent });
+    } catch (err) {
+      totals.failed += 1;
+      console.error('[sheets] sync failed for job', job._id, '-', err.message);
     }
-  } catch (err) {
-    console.error('[sheets] poll failed:', err.message);
-  } finally {
-    schedule(runSheetPolling, SHEET_POLL_INTERVAL_MS);
   }
+  return totals;
+}
+
+async function runSheetPolling() {
+  try { await sheetPollingOnce(); }
+  catch (err) { console.error('[sheets] poll failed:', err.message); }
+  finally { schedule(runSheetPolling, SHEET_POLL_INTERVAL_MS); }
 }
 
 // --- Video interviews ----------------------------------------------------------
@@ -344,14 +353,40 @@ const INVITE_POLL_MS = 4000;
 const SCORING_POLL_MS = 5000;
 const SCORING_CONCURRENCY = Math.max(1, Math.min(8, parseInt(process.env.INTERVIEW_CONCURRENCY, 10) || 2));
 const INTERVIEW_SWEEP_MS = 10 * 60 * 1000;
-const shouldStop = () => stopping;
 
-async function drainInterviews(status, handle) {
-  while (!stopping) {
+async function drainInterviews(status, handle, { stopAt = Infinity, hardStopAt } = {}) {
+  const done = () => stopping || Date.now() >= stopAt;
+  let handled = 0;
+  while (!done()) {
     const row = await VideoInterviewRepo.claim(status);
-    if (!row) return;
-    await handle(row, { shouldStop });
+    if (!row) break;
+    await handle(row, { shouldStop: done, hardStopAt });
+    handled += 1;
   }
+  return handled;
+}
+
+const scoreInterviews = async (limits) => {
+  const counts = await Promise.all(Array.from({ length: SCORING_CONCURRENCY }, () =>
+    drainInterviews('submitted', VideoInterviews.handleEvaluation, limits)));
+  return counts.reduce((a, b) => a + b, 0);
+};
+
+// One bounded pass for a scheduled caller, inside its 300-second limit. Invites
+// stop early because a started one always runs to its end, so nobody is messaged
+// twice. Scoring pauses between answers, and a stuck call is cut off at
+// `hardStopMs`. Runs may overlap: every row is leased in the database.
+async function interviewsOnce({ inviteMs = 60000, scoreMs = 150000, hardStopMs = 280000 } = {}) {
+  const start = Date.now();
+  const parts = await Promise.allSettled([
+    drainInterviews('queued', VideoInterviews.handleInvite, { stopAt: start + inviteMs }),
+    scoreInterviews({ stopAt: start + scoreMs, hardStopAt: start + hardStopMs }),
+    VideoInterviews.sweep(),
+  ]);
+  const failed = parts.filter((p) => p.status === 'rejected');
+  failed.forEach((p) => console.error('[interview] scheduled pass:', p.reason.message));
+  if (failed.length) throw new Error('part of the interview pass failed');
+  return { invites: parts[0].value, scored: parts[1].value };
 }
 
 async function runInvites() {
@@ -361,10 +396,8 @@ async function runInvites() {
 }
 
 async function runScoring() {
-  try {
-    await Promise.all(Array.from({ length: SCORING_CONCURRENCY }, () =>
-      drainInterviews('submitted', VideoInterviews.handleEvaluation)));
-  } catch (err) { console.error('[interview] scoring loop:', err.message); }
+  try { await scoreInterviews(); }
+  catch (err) { console.error('[interview] scoring loop:', err.message); }
   finally { schedule(runScoring, SCORING_POLL_MS); }
 }
 
@@ -388,7 +421,7 @@ async function start() {
 }
 
 module.exports = {
-  start, stop, tick, runRetention, runLeadPolling, runSheetPolling, runInvites, runScoring, runInterviewSweep,
+  start, stop, tick, runRetention, runLeadPolling,
   // One-pass versions for scheduled (cron) hosting.
-  drainOnce, retentionOnce, leadPollingOnce,
+  drainOnce, retentionOnce, leadPollingOnce, sheetPollingOnce, interviewsOnce,
 };

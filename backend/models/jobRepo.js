@@ -246,7 +246,9 @@ const JobRepo = {
     const { data, error } = await getClient()
       .from(TABLE).select('*')
       .not('google_sheet_id', 'is', null)
-      .eq('status', 'Active');
+      .eq('status', 'Active')
+      // Longest-waiting first, so a short run never starves the last sheets.
+      .order('google_sheet_synced_at', { ascending: true, nullsFirst: true });
     if (error) throw error;
     return (data || []).map(toApi);
   },
@@ -258,17 +260,35 @@ const JobRepo = {
       .from(TABLE)
       .update({
         google_sheet_id: sheetId || null, google_sheet_gid: gid || null,
-        google_sheet_synced_at: null, google_sheet_status: null, updated_at: new Date().toISOString(),
+        google_sheet_synced_at: null, google_sheet_status: null, google_sheet_locked_at: null, updated_at: new Date().toISOString(),
       })
       .eq('id', id).select('*').maybeSingle();
     if (error) throw error;
     return toApi(data);
   },
 
-  async setGoogleSheetResult(id, { status, syncedAt }) {
+  // Take the sheet for one sync, so overlapping runs never import or message the
+  // same people twice. Returns { job, lock } with the job as it is now, or null
+  // when another run has it. A lock left by a crash lapses after 10 minutes,
+  // longer than any scheduled run can last.
+  async claimGoogleSheet(id) {
+    const lock = new Date().toISOString();
+    const lapsed = new Date(Date.now() - 10 * 60000).toISOString();
+    const { data, error } = await getClient().from(TABLE)
+      .update({ google_sheet_locked_at: lock })
+      .eq('id', id).eq('status', 'Active').not('google_sheet_id', 'is', null)
+      .or(`google_sheet_locked_at.is.null,google_sheet_locked_at.lt.${lapsed}`)
+      .select('*').maybeSingle();
+    if (error) throw error;
+    return data ? { job: toApi(data), lock } : null;
+  },
+
+  // Save the outcome and release the lock. Changes nothing when the sheet was
+  // linked again meanwhile, so the new sheet still gets its quiet first sync.
+  async finishGoogleSheet(id, lock, { status, syncedAt }) {
     const { error } = await getClient().from(TABLE)
-      .update({ google_sheet_status: status, ...(syncedAt ? { google_sheet_synced_at: syncedAt } : {}) })
-      .eq('id', id);
+      .update({ google_sheet_locked_at: null, google_sheet_status: status, ...(syncedAt ? { google_sheet_synced_at: syncedAt } : {}) })
+      .eq('id', id).eq('google_sheet_locked_at', lock);
     if (error) throw error;
   },
 

@@ -41,6 +41,8 @@ On Vercel, background work runs as **Vercel Cron** calls into the API, not as an
 |---|---|---|
 | `analysis` | every 2 minutes | Reclaims abandoned claims, then analyses pending résumés one at a time until the queue is empty or about 200 seconds have passed. |
 | `leads` | every 5 minutes | Polls mapped Meta lead forms. Skipped until Meta is configured in Settings. |
+| `sheets` | every 2 minutes | Reads linked Google Sheets, longest-waiting first, for up to about 200 seconds. Skipped until a Google key is saved. |
+| `interviews` | every 2 minutes | Sends interview invites, scores finished interviews, expires old links and deletes orphaned recordings. |
 | `retention` | every 6 hours | Applies the retention window and empties Trash older than 30 days. |
 
 Each call does one pass and exits, so nothing is billed between runs. A new résumé is analysed within about two minutes. The routes refuse every call without `Authorization: Bearer $CRON_SECRET`. Vercel adds that header itself, so set `CRON_SECRET` (a random value of 16 or more characters) in the API project's Production environment before deploying. Do **not** add a `daemons` block back to `vercel.json`. Vercel builds a container image for it on every deploy, and a scaled instance bills around the clock.
@@ -80,7 +82,7 @@ npm run seed:admin
 
 1. Back up the database, then run `npm run db:migrate` **before** deploying this code. It adds columns and tables, and creates the private `interview-videos` bucket (25 MB per file). It can be run again safely.
 2. Check that the Supabase project's global upload limit is at least 25 MB.
-3. Deploy the API, the worker and the frontend, then follow sections 6 and 7 of [WhatsApp setup](WHATSAPP_SETUP.md). Nothing is sent until a sheet is linked, a job's automatic invites are switched on, or someone sends an invite.
-4. Optional: `INTERVIEW_CONCURRENCY` on the worker sets how many interviews are scored at once (default 2).
+3. Deploy the API and the frontend. The `sheets` and `interviews` schedules in `backend/vercel.json` start with the API deployment and use the existing `CRON_SECRET`. Then follow sections 6 and 7 of [WhatsApp setup](WHATSAPP_SETUP.md). Nothing is sent until a sheet is linked, a job's automatic invites are switched on, or someone sends an invite.
+4. Optional: `INTERVIEW_CONCURRENCY` on the API project sets how many interviews each run scores at once (default 2). Runs can overlap, so the real total can be up to three times that.
 
 The schema enables row-level security and revokes anonymous and authenticated access on private tables. Verify the résumé bucket is private. Authenticated, ownership-checked API routes generate short-lived signed downloads. Keep database and storage backups according to the [operations checklist](OPERATIONS.md).

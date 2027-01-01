@@ -20,6 +20,8 @@
   "crons": [
     { "path": "/api/internal/cron/analysis", "schedule": "*/2 * * * *" },
     { "path": "/api/internal/cron/leads", "schedule": "*/5 * * * *" },
-    { "path": "/api/internal/cron/retention", "schedule": "17 */6 * * *" }
+    { "path": "/api/internal/cron/retention", "schedule": "17 */6 * * *" },
+    { "path": "/api/internal/cron/sheets", "schedule": "*/2 * * * *" },
+    { "path": "/api/internal/cron/interviews", "schedule": "1-59/2 * * * *" }
   ]
 }

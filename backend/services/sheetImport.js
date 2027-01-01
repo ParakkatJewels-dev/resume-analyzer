@@ -122,7 +122,7 @@ const emptySummary = () => ({
  * earlier sync are skipped even if that lead has since been deleted. `notify`
  * controls whether new leads are messaged on WhatsApp.
  */
-async function importTable(settings, job, table, { actor = null, summary = emptySummary(), live = false, notify = true } = {}) {
+async function importTable(settings, job, table, { actor = null, summary = emptySummary(), live = false, notify = true, stopAt = Infinity } = {}) {
   table = table.filter((r) => r.some((c) => String(c).trim() !== ''));
   if (!table.length) { summary.errors.push('The file is empty.'); return summary; }
 
@@ -213,7 +213,7 @@ async function importTable(settings, job, table, { actor = null, summary = empty
   const appBaseUrl = LeadIngestion._appBaseUrl();
   const canSend = notify && WhatsApp.isConfigured(settings);
   for (const c of created) {
-    if (c.resumeUrl || !c.phone || !canSend || (live && summary.whatsappSent >= MAX_SYNC_MESSAGES)) { summary.whatsappSkipped += 1; continue; }
+    if (c.resumeUrl || !c.phone || !canSend || (live && (summary.whatsappSent >= MAX_SYNC_MESSAGES || Date.now() >= stopAt))) { summary.whatsappSkipped += 1; continue; }
     const wa = await WhatsApp.sendResumeRequest(settings, {
       toPhone: c.phone, name: c.name, jobTitle: job.title,
       uploadUrl: `${appBaseUrl}/u/${c.resumeUploadToken}`,
@@ -235,24 +235,29 @@ async function importTable(settings, job, table, { actor = null, summary = empty
 // Pull new rows from a job's linked Google Sheet. The first sync only imports:
 // messaging everyone already in an old sheet must be a deliberate choice, made
 // from the Leads page. Later syncs message each new lead straight away.
-async function syncGoogleSheet(settings, job) {
+// Returns null when another run is already reading this sheet. No message is sent
+// after `stopAt`; those leads are counted as not messaged in the job's status.
+async function syncGoogleSheet(settings, { _id }, { stopAt } = {}) {
+  const claim = await JobRepo.claimGoogleSheet(_id);
+  if (!claim) return null;
+  const { job, lock } = claim;
   const firstSync = !job.googleSheetSyncedAt;
   try {
     const table = await GoogleSheets.readSheet(settings, job.googleSheetId, job.googleSheetGid);
-    const summary = await importTable(settings, job, table, { live: true, notify: !firstSync });
+    const summary = await importTable(settings, job, table, { live: true, notify: !firstSync, stopAt });
     if (summary.errors.length) throw new Error(summary.errors[0]);
     if (summary.created || firstSync) {
       const unsent = summary.created - summary.whatsappSent - summary.withResume;
-      await JobRepo.setGoogleSheetResult(job._id, {
+      await JobRepo.finishGoogleSheet(job._id, lock, {
         syncedAt: new Date().toISOString(),
         status: `OK: ${summary.created} new lead(s), ${summary.whatsappSent} WhatsApp message(s) sent.${unsent > 0 ? ` ${unsent} not messaged; send requests from the Leads page.` : ''}`,
       });
     } else {
-      await JobRepo.setGoogleSheetResult(job._id, { syncedAt: new Date().toISOString(), status: job.googleSheetStatus?.startsWith('OK') ? job.googleSheetStatus : 'OK: no new leads.' });
+      await JobRepo.finishGoogleSheet(job._id, lock, { syncedAt: new Date().toISOString(), status: job.googleSheetStatus?.startsWith('OK') ? job.googleSheetStatus : 'OK: no new leads.' });
     }
     return summary;
   } catch (err) {
-    await JobRepo.setGoogleSheetResult(job._id, { status: `Error: ${err.message}` });
+    await JobRepo.finishGoogleSheet(job._id, lock, { status: `Error: ${err.message}` });
     throw err;
   }
 }

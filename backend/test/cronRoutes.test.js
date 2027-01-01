@@ -7,6 +7,9 @@ const CandidateRepo = require('../models/candidateRepo');
 const SettingsRepo = require('../models/settingsRepo');
 const JobRepo = require('../models/jobRepo');
 const worker = require('../services/analysisWorker');
+const VideoInterviewRepo = require('../models/videoInterviewRepo');
+const Interviews = require('../services/videoInterviewService');
+const SheetImport = require('../services/sheetImport');
 const cronRoutes = require('../routes/cronRoutes');
 
 const SECRET = 'synthetic-cron-secret-0123456789';
@@ -52,6 +55,8 @@ test('one pass claims nothing once its time budget is spent', async (t) => {
 test('cron calls run only with the Vercel cron secret', async (t) => {
   const drain = t.mock.method(worker, 'drainOnce', async () => ({ reclaimed: 0, processed: 1 }));
   const leads = t.mock.method(worker, 'leadPollingOnce', async () => {});
+  const sheets = t.mock.method(worker, 'sheetPollingOnce', async () => ({}));
+  const interviews = t.mock.method(worker, 'interviewsOnce', async () => ({}));
   const previous = process.env.CRON_SECRET;
   t.after(() => {
     if (previous === undefined) delete process.env.CRON_SECRET;
@@ -76,6 +81,9 @@ test('cron calls run only with the Vercel cron secret', async (t) => {
     assert.deepEqual(await ok.json(), { success: true, reclaimed: 0, processed: 1 });
     assert.equal((await fetch(`${base}/leads`, { headers: auth })).status, 200);
     assert.equal(leads.mock.callCount(), 1);
+    assert.equal((await fetch(`${base}/sheets`, { headers: auth })).status, 200);
+    assert.equal((await fetch(`${base}/interviews`, { headers: auth })).status, 200);
+    assert.deepEqual([sheets.mock.callCount(), interviews.mock.callCount()], [1, 1]);
 
     assert.equal((await fetch(`${base}/toString`, { headers: auth })).status, 404);
     assert.equal((await fetch(`${base}/unknown`, { headers: auth })).status, 404);
@@ -93,4 +101,41 @@ test('a failing cron task answers 500 without its error text', async (t) => {
     assert.equal(res.status, 500);
     assert.deepEqual(await res.json(), { success: false });
   });
+});
+
+test('every scheduled path has a task', () => {
+  const { crons } = require('../vercel.json');
+  const source = require('node:fs').readFileSync(require.resolve('../routes/cronRoutes'), 'utf8');
+  for (const { path } of crons) assert.match(source, new RegExp(`\\n  ${path.split('/').pop()}: \\(\\) =>`));
+  assert.equal(crons.length, 5);
+});
+
+test('an interview pass sends invites, scores and tidies up, and reports a failed part', async (t) => {
+  const queues = { queued: [{ id: 'a' }, { id: 'b' }], submitted: [{ id: 'c' }] };
+  t.mock.method(VideoInterviewRepo, 'claim', async (status) => queues[status].shift() || null);
+  const invite = t.mock.method(Interviews, 'handleInvite', async () => {});
+  const score = t.mock.method(Interviews, 'handleEvaluation', async () => {});
+  const sweep = t.mock.method(Interviews, 'sweep', async () => {});
+  t.mock.method(console, 'error', () => {});
+  assert.deepEqual(await worker.interviewsOnce(), { invites: 2, scored: 1 });
+  assert.equal(invite.mock.callCount(), 2);
+  assert.ok(score.mock.calls[0].arguments[1].hardStopAt < Date.now() + 300000);
+
+  queues.queued.push({ id: 'd' });
+  sweep.mock.mockImplementation(async () => { throw new Error('down'); });
+  await assert.rejects(worker.interviewsOnce());
+  assert.equal(invite.mock.callCount(), 3); // the other parts still ran
+});
+
+test('a pass with no time left claims no interview and opens no sheet', async (t) => {
+  const claim = t.mock.method(VideoInterviewRepo, 'claim', async () => null);
+  t.mock.method(Interviews, 'sweep', async () => {});
+  await worker.interviewsOnce({ inviteMs: 0, scoreMs: 0 });
+  assert.equal(claim.mock.callCount(), 0);
+
+  t.mock.method(SettingsRepo, 'get', async () => ({ googleServiceAccount: 'x' }));
+  t.mock.method(JobRepo, 'listWithGoogleSheet', async () => [{ _id: 'j' }]);
+  const sync = t.mock.method(SheetImport, 'syncGoogleSheet', async () => null);
+  await worker.sheetPollingOnce({ budgetMs: 0 });
+  assert.equal(sync.mock.callCount(), 0);
 });

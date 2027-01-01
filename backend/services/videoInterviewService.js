@@ -17,6 +17,8 @@ const EmailService = require('./emailService');
 const { _appBaseUrl: appBaseUrl } = require('./leadIngestion');
 const { normalizeConfig, createToken, summarizeIntegrity } = require('../utils/interviewRules');
 
+const withTimeout = require('../utils/withTimeout');
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_ATTEMPTS = 4;
 const CLOSED_STATUSES = ['Rejected', 'Hired'];
@@ -128,6 +130,8 @@ async function sendInvite(row) {
 
 // --- Scoring -----------------------------------------------------------------
 
+// Returns 'paused' when told to stop; finished transcripts are already saved, so
+// the next run carries on from there.
 async function evaluateInterview(row, { shouldStop = () => false } = {}) {
   const [settings, job, answers, events] = await Promise.all([
     SettingsRepo.get(), JobRepo.findById(row.job_id), Repo.listAnswers(row.id), Repo.listEvents(row.id),
@@ -141,21 +145,27 @@ async function evaluateInterview(row, { shouldStop = () => false } = {}) {
 
   const transcripts = row.questions.map(() => '');
   for (const answer of answers) {
-    if (shouldStop()) return Repo.update(row.id, { locked_at: null, attempts: 0 });
     let transcript = answer.transcript;
     if (transcript === null && answer.video_path) {
+      if (shouldStop()) return 'paused';
       transcript = await InterviewAi.transcribe(settings, await Storage.download(answer.video_path));
       // Saved one by one, so a retry never pays for the same answer twice.
       await Repo.updateAnswer(row.id, answer.question_index, { transcript });
     }
     transcripts[answer.question_index] = transcript || '';
   }
+  if (shouldStop()) return 'paused';
   return finish(await InterviewAi.evaluate(settings, job, row.questions, transcripts));
 }
 
-async function handleEvaluation(row, options) {
+// `hardStopAt` turns a stuck provider call into an ordinary failed attempt before
+// the host kills the process, so it counts towards MAX_ATTEMPTS. It must stay
+// inside the 20-minute lease. A late result is harmless: it is only saved while
+// the row is still waiting to be scored.
+async function handleEvaluation(row, { shouldStop, hardStopAt = Date.now() + 15 * 60000 } = {}) {
   try {
-    await evaluateInterview(row, options);
+    const outcome = await withTimeout(evaluateInterview(row, { shouldStop }), hardStopAt - Date.now(), 'Scoring took too long.');
+    if (outcome === 'paused') await Repo.update(row.id, { locked_at: null, attempts: 0 }, { status: 'submitted' });
   } catch (err) {
     console.error('[interview] scoring failed for', row.id, '-', err.message);
     if (row.attempts < MAX_ATTEMPTS) await retryLater(row, err.message);

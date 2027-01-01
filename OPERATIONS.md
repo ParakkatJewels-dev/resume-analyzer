@@ -11,15 +11,16 @@ _(code done)_ are already handled in the app — the action is yours (config/ops
 ### 1. Verify the API, worker and queue
 
 The Express API runs in `syd1`. Vercel Cron calls it every 2 minutes to
-analyse pending résumés (OCR and AI), every 5 minutes for Meta leads and every
-6 hours for retention. There is no always-on worker on Vercel. Supabase holds
+analyse pending résumés (OCR and AI), every 2 minutes for Google
+Sheets and for video interviews, every 5 minutes for Meta leads and every 6
+hours for retention. There is no always-on worker on Vercel. Supabase holds
 the résumé queue rows and private files. See the
 [production deployment and rollback guide](DEPLOY.md).
 
 - [ ] Check the production API health response for `ok: true` and a connected
       database. Review function memory and duration for file parsing and uploads.
 - [ ] Confirm `CRON_SECRET` is set in the API project's Production environment
-      and the project's Cron Jobs page lists the three schedules. An increase in
+      and the project's Cron Jobs page lists the five schedules. An increase in
       the age of pending résumés warrants a check of the
       `/api/internal/cron/analysis` logs, OCR memory and AI quota.
 - [ ] Monitor delivery and retries on the separate `whatsapp-resume-requests`
