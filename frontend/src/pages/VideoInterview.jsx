@@ -74,6 +74,7 @@ const VideoInterview = () => {
   const [waited, setWaited] = useState(false);
   const [tracking, setTracking] = useState('loading');
   const [finishing, setFinishing] = useState(false);
+  const [confirming, setConfirming] = useState(false); // asked to finish, not yet sure
   const [live, setLive] = useState(false); // the recorder has delivered something
 
   const videoRef = useRef(null);
@@ -333,6 +334,7 @@ const VideoInterview = () => {
     }
     recordingRef.current = { stop };
     setFinishing(false);
+    setConfirming(false);
     setLive(false);
     proctorRef.current?.setRecording(true);
     setPhase('recording');
@@ -591,8 +593,21 @@ const VideoInterview = () => {
           <p role="status" className="absolute inset-x-0 top-0 bg-amber-300 text-black text-sm font-semibold text-center py-2">{warning}</p>
         )}
       </div>
-      {recording ? (
-        <Button onClick={() => recordingRef.current?.stop()} disabled={finishing || !live} className="mt-5">
+      {recording && confirming && !finishing ? (
+        <div role="group" aria-labelledby="confirm-finish" className="mt-5">
+          <p id="confirm-finish" role="status" className="text-center font-semibold">
+            {index + 1 < info.questionCount ? 'Finish this answer and go to the next question?' : 'Finish this answer and end the interview?'}
+          </p>
+          <p className="text-center text-sm mt-1">You cannot record it again. We are still recording.</p>
+          {/* "Keep answering" takes the old button's place, so a double tap does not finish. */}
+          <Button onClick={() => setConfirming(false)} className="mt-4"><Mic size={16} /> Keep answering</Button>
+          <button type="button" onClick={() => recordingRef.current?.stop()}
+            className="w-full min-h-12 mt-3 border border-current text-sm font-semibold flex items-center justify-center gap-2 focus-visible:outline-2 focus-visible:outline-offset-2">
+            <Square size={14} fill="currentColor" /> Yes, finish
+          </button>
+        </div>
+      ) : recording ? (
+        <Button onClick={() => setConfirming(true)} disabled={finishing || !live} className="mt-5">
           {finishing ? <Loader2 size={16} className="animate-spin" /> : <Square size={14} fill="currentColor" />} {finishing ? 'Finishing…' : 'Finish answer'}
         </Button>
       ) : (
