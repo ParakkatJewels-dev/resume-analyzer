@@ -2,25 +2,27 @@ import React, { useEffect, useRef, useState } from 'react';
 import { mouthNow } from '../utils/interviewerVoice';
 import { drawFace } from '../utils/lipSync';
 
-// Someone to talk to, instead of watching one's own face: an AI-made recruiter. Her
-// short silent clip repeats all the time, so she keeps nodding and blinking. While she
-// speaks, the same clip is drawn with a mouth that follows the voice (see lipSync.js).
-// Plainly labelled as AI, so nobody thinks a person is listening live. If the clip
-// cannot play, a drawing is shown.
+// Someone to talk to, instead of watching one's own face: an AI-made recruiter. While
+// listening she is a short silent clip on repeat. While speaking she is drawn from
+// pictures, with a mouth that follows the voice (see lipSync.js). Plainly labelled as
+// AI, so nobody thinks a person is listening live. If the clip cannot play, a drawing
+// is shown.
 const still = typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-let mouths = null;
+const picture = async (name) => {
+  const image = new Image();
+  image.src = `/interviewer/${name}`;
+  await image.decode(); // ready to draw, so the first word does not stutter
+  return image;
+};
+let art = null;
 // Called early, so she can speak as soon as the first question appears.
 export const loadInterviewer = () => {
-  mouths ??= new Promise((resolve, reject) => {
-    const image = new Image();
-    image.onload = () => resolve(image);
-    image.onerror = reject;
-    image.src = '/interviewer/mouths.webp';
-  }).catch(() => { mouths = null; return null; });
-  return mouths;
+  art ??= Promise.all([picture('poster.jpg'), picture('heads.webp'), picture('mouths.webp')])
+    .then(([poster, heads, mouths]) => ({ poster, heads, mouths }), () => { art = null; return null; });
+  return art;
 };
 
-const Interviewer = ({ speaking, listening }) => {
+const Interviewer = ({ speaking, listening, labels = ['AI interviewer', 'speaking', 'listening'] }) => {
   const [failed, setFailed] = useState(false);
   const [drawn, setDrawn] = useState(false); // the picture with the moving mouth is on screen
   const clipRef = useRef(null);
@@ -29,34 +31,25 @@ const Interviewer = ({ speaking, listening }) => {
     if (!still) clipRef.current?.play().catch(() => {}); // the poster stays when a phone refuses
   }, [failed]);
   useEffect(() => {
-    const clip = clipRef.current;
-    if (!speaking || still || failed || !clip) return undefined;
+    if (!speaking || still || failed) return undefined;
     let stopped = false;
     let request = 0;
-    let watching = 0;
-    let time = null; // the exact moment of the clip's picture, where the browser tells
-    const watch = (_, frame) => { time = frame.mediaTime; watching = clip.requestVideoFrameCallback(watch); };
-    if (clip.requestVideoFrameCallback) watching = clip.requestVideoFrameCallback(watch);
-    loadInterviewer().then((sheet) => {
+    loadInterviewer().then((pictures) => {
       const context = canvasRef.current?.getContext('2d');
-      if (!sheet || !context || stopped) return;
-      let shown = false;
+      if (!pictures || !context || stopped) return;
+      let began = 0;
       const draw = () => {
         const mouth = mouthNow();
-        if (mouth && clip.readyState >= 2) {
-          drawFace(context, clip, time ?? clip.currentTime, sheet, mouth);
-          if (!shown) { shown = true; setDrawn(true); }
+        if (mouth) {
+          const now = performance.now();
+          if (!began) { began = now; setDrawn(true); }
+          drawFace(context, pictures, (now - began) / 1000, mouth);
         }
         request = requestAnimationFrame(draw);
       };
       draw();
     });
-    return () => {
-      stopped = true;
-      cancelAnimationFrame(request);
-      if (watching) clip.cancelVideoFrameCallback(watching);
-      setDrawn(false);
-    };
+    return () => { stopped = true; cancelAnimationFrame(request); setDrawn(false); };
   }, [speaking, failed]);
   return (
   <div className="relative h-[46dvh] min-h-60 sm:h-auto sm:aspect-video bg-[#efe6d8] dark:bg-[#2a231c] flex items-end justify-center overflow-hidden">
@@ -68,11 +61,11 @@ const Interviewer = ({ speaking, listening }) => {
           aria-hidden="true" className="absolute inset-0 h-full w-full object-cover"
         />
         <canvas ref={canvasRef} width="960" height="540" aria-hidden="true"
-          className={`absolute inset-0 h-full w-full object-cover ${drawn ? '' : 'invisible'}`} />
+          className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-300 ${drawn ? 'opacity-100' : 'opacity-0'}`} />
       </>
     )}
     <p className="absolute left-0 bottom-0 bg-black/70 text-white text-xs font-semibold px-3 py-1.5">
-      AI interviewer{speaking ? ' · speaking' : listening ? ' · listening' : ''}
+      {labels[0]}{speaking ? ` · ${labels[1]}` : listening ? ` · ${labels[2]}` : ''}
     </p>
   </div>
   );

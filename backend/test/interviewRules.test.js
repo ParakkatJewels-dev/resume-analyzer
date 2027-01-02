@@ -13,10 +13,10 @@ test('normalizeConfig fills defaults and clamps out-of-range values', () => {
   assert.deepEqual(normalizeConfig(null), {
     enabled: false, minScore: 60, questions: [], aiQuestions: 3, prepSeconds: 15, answerSeconds: 90, expiryDays: 5, brief: '', mustHaves: [],
     scoring: { relevance: 5, evidence: 5, knowledge: 5, clarity: 5, notes: '' },
-    language: 'en', interviewer: true, shuffle: true, followUp: true, checkRecording: true,
+    language: 'choice', interviewer: true, shuffle: true, followUp: true, checkRecording: true,
   });
   const off = normalizeConfig({ language: 'xx', interviewer: false, shuffle: false, followUp: false, checkRecording: false });
-  assert.deepEqual([off.language, off.interviewer, off.shuffle, off.followUp, off.checkRecording], ['en', false, false, false, false]);
+  assert.deepEqual([off.language, off.interviewer, off.shuffle, off.followUp, off.checkRecording], ['choice', false, false, false, false]);
   const c = normalizeConfig({ enabled: 'true', minScore: 500, answerSeconds: 1, prepSeconds: 0, questions: [' a ', '', ...Array(30).fill('q')] });
   assert.equal(c.enabled, false); // only a real boolean switches messaging on
   assert.equal(c.minScore, 100);

@@ -52,7 +52,7 @@ function normalizeConfig(raw) {
     expiryDays: clampInt(c.expiryDays, 1, 30, 5),
     scoring: normalizeScoring(c.scoring),
     mustHaves: normalizeMustHaves(c.mustHaves), // asked before the interview
-    language: ['en', 'ml', 'choice'].includes(c.language) ? c.language : 'en',
+    language: ['en', 'ml', 'choice'].includes(c.language) ? c.language : 'choice',
     // On unless a recruiter switches them off for the job.
     interviewer: c.interviewer !== false,       // a drawn AI interviewer reads the questions
     shuffle: c.shuffle !== false,               // shared questions in a different order for each person
@@ -140,6 +140,7 @@ function summarizeIntegrity(events, answers = []) {
 // overall score is the plain average over ALL questions (an unanswered one scores 0). An answer lost to a camera or microphone fault is
 // left out: a technical problem says nothing about the person.
 const MIN_WORDS = 5;
+const WEAK = 30;
 const CREDIT = { yes: 1, partly: 0.5 };
 const wordsOf = (text) => String(text || '').normalize('NFC').toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) || [];
 
@@ -168,10 +169,12 @@ function normalizeEvaluation(raw, questions, transcripts, lost = [], scoring = n
       const met = CREDIT[p?.met] && wasSaid(p.quote, transcripts[index]) ? p.met : 'no';
       return { point: String(p?.point || ''), met, quote: met === 'no' ? '' : String(p.quote) };
     }).filter((p) => p.point);
-    if (!points.length) throw new Error(`The AI did not score question ${index + 1}.`);
-    const covered = points.reduce((sum, p) => sum + (CREDIT[p.met] || 0), 0) / points.length;
-    const limit = wordsOf(transcripts[index]).length < MIN_WORDS ? 20 : Math.round(20 + 80 * covered);
     const marked = Math.round(SCORING_AREAS.reduce((sum, area) => sum + marks[area] * scoring[area], 0) / total);
+    // An answer about something else can come back with low marks and no points at
+    // all. Anything better has to show its proof.
+    if (!points.length && marked > WEAK) throw new Error(`The AI did not score question ${index + 1}.`);
+    const covered = points.length ? points.reduce((sum, p) => sum + (CREDIT[p.met] || 0), 0) / points.length : 0;
+    const limit = wordsOf(transcripts[index]).length < MIN_WORDS ? 20 : Math.round(20 + 80 * covered);
     return { index, score: Math.min(marked, limit), marks, points, feedback: String(found.feedback || '') };
   });
   const scored = answers.filter((a) => a.score !== null);

@@ -229,7 +229,11 @@ test('questions are translated with their spares, and stay in English when that 
     const plain = await inviteWith({ language: 'ml' }, broken);
     assert.deepEqual([plain.config.language, plain.config.translations, plain.questions.length], ['en', [], 3]);
   }
-  const off = await inviteWith({ followUp: false }, async () => assert.fail('English needs no translation'));
+  // The applicant chooses unless a job says otherwise, and one failed try is not the end.
+  let tries = 0;
+  const second = await inviteWith({}, async (_, texts) => { tries += 1; return tries === 1 ? null : texts.map((t) => `${ML} ${t}`); });
+  assert.deepEqual([second.config.language, second.config.translations[0], tries], ['choice', `${ML} A?`, 2]);
+  const off = await inviteWith({ language: 'en', followUp: false }, async () => assert.fail('English needs no translation'));
   assert.deepEqual([off.questions, off.config.followUpIndex], [['A?', 'B?'], null]);
 });
 

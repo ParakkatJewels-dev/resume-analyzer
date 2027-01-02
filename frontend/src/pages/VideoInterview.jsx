@@ -19,6 +19,7 @@ import { playVoice, stopVoice, unlockRecording, unlockVoice } from '../utils/int
 const FORMATS = ['video/webm;codecs=vp8,opus', 'video/webm;codecs=vp9,opus', 'video/webm', 'video/mp4'];
 const SOUND_FORMATS = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'];
 const VIDEO_BEHIND_MS = 3000; // the video stopped this long before the sound did
+const COUNTDOWN_MS = 5000; // the big numbers before a recording
 const MIN_ANSWER_MS = 3000; // less than this left = time is up
 const STOP_WAIT_MS = 4000; // how long the browser may take to close a recording
 const FIRST_DATA_MS = 3000; // a healthy recorder delivers its first part within this
@@ -68,12 +69,14 @@ const VideoInterview = () => {
   const [sessionId] = useState(() => crypto.randomUUID());
   const send = useCallback((path, body = {}) => api.post(`${base}${path}`, { ...body, sessionId }), [base, sessionId]);
 
-  // loading | invalid | offline | used | expired | done | welcome | check | ready | prep | recording | saving | saveError | replacing | replaceError
+  // loading | invalid | offline | used | expired | done | language | welcome | check | ready | prep | recording | saving | saveError | replacing | replaceError
   const [phase, setPhase] = useState('loading');
   const [info, setInfo] = useState(null);
   const [index, setIndex] = useState(0);
   const [question, setQuestion] = useState('');
   const [language, setLanguage] = useState('en'); // which wording of each question to show
+  // Everything on the page follows the chosen language, not only the questions.
+  const T = useCallback((english, malayalam) => (language === 'ml' ? malayalam : english), [language]);
   const [speaking, setSpeaking] = useState(false);
   const [voice, setVoice] = useState(null); // the question read aloud, when there is a voice
   const [left, setLeft] = useState(0);
@@ -112,7 +115,7 @@ const VideoInterview = () => {
       setInfo(d);
       setLanguage(d.language === 'ml' ? 'ml' : 'en');
       setIndex(d.currentQuestion);
-      setPhase({ done: 'done', expired: 'expired', used: 'used' }[d.state] || 'welcome');
+      setPhase({ done: 'done', expired: 'expired', used: 'used' }[d.state] || (d.language === 'choice' ? 'language' : 'welcome'));
     } catch (err) {
       setPhase(err.response?.status === 404 ? 'invalid' : 'offline');
     }
@@ -225,12 +228,12 @@ const VideoInterview = () => {
     } catch (err) {
       setCamera('off');
       setError({
-        NotAllowedError: 'Camera and microphone access is blocked. Allow both for this site in your browser settings, then try again.',
-        NotFoundError: 'No camera or microphone was found on this device.',
-        NotReadableError: 'Your camera is being used by another app. Close it and try again.',
-      }[err.name] || 'Could not start the camera. Please try again.');
+        NotAllowedError: T('Camera and microphone access is blocked. Allow both for this site in your browser settings, then try again.', 'ക്യാമറയ്ക്കും മൈക്കിനും അനുമതി ഇല്ല. ബ്രൗസർ സെറ്റിങ്സിൽ ഈ സൈറ്റിന് രണ്ടും അനുവദിച്ച ശേഷം വീണ്ടും ശ്രമിക്കുക.'),
+        NotFoundError: T('No camera or microphone was found on this device.', 'ഈ ഫോണിലോ കമ്പ്യൂട്ടറിലോ ക്യാമറയോ മൈക്കോ കണ്ടെത്താനായില്ല.'),
+        NotReadableError: T('Your camera is being used by another app. Close it and try again.', 'നിങ്ങളുടെ ക്യാമറ മറ്റൊരു ആപ്പ് ഉപയോഗിക്കുന്നു. അത് അടച്ച ശേഷം വീണ്ടും ശ്രമിക്കുക.'),
+      }[err.name] || T('Could not start the camera. Please try again.', 'ക്യാമറ ഓണാക്കാൻ കഴിഞ്ഞില്ല. വീണ്ടും ശ്രമിക്കുക.'));
     }
-  }, [send, attachVideo, reopen]);
+  }, [send, attachVideo, reopen, T]);
 
   // Microphone test, plus a way forward if a check never passes on this device.
   useEffect(() => {
@@ -259,7 +262,7 @@ const VideoInterview = () => {
       setPhase('ready');
     } catch (err) {
       if ([409, 410].includes(err.response?.status)) load();
-      else setError(messageOf(err, 'Could not start. Check your connection and try again.'));
+      else setError(T(messageOf(err, 'Could not start. Check your connection and try again.'), 'തുടങ്ങാൻ കഴിഞ്ഞില്ല. ഇന്റർനെറ്റ് കണക്ഷൻ നോക്കി വീണ്ടും ശ്രമിക്കുക.'));
     } finally { setBusy(false); }
   };
 
@@ -330,7 +333,7 @@ const VideoInterview = () => {
         load();
         return;
       }
-      setError(messageOf(err, 'Your answer has not been saved yet. Check your connection and try again. Your recording is safe as long as this page stays open.'));
+      setError(T(messageOf(err, 'Your answer has not been saved yet. Check your connection and try again. Your recording is safe as long as this page stays open.'), 'നിങ്ങളുടെ ഉത്തരം ഇതുവരെ സേവ് ആയിട്ടില്ല. ഇന്റർനെറ്റ് കണക്ഷൻ നോക്കി വീണ്ടും ശ്രമിക്കുക. ഈ പേജ് അടയ്ക്കാത്തിടത്തോളം റെക്കോർഡിങ് സുരക്ഷിതമാണ്.'));
       setPhase('saveError');
     }
   };
@@ -344,7 +347,7 @@ const VideoInterview = () => {
     recoveredRef.current = index;
     proctorRef.current?.stop().catch(() => {});
     setQuestion('');
-    setError('We could not hear you. Close other apps that may be using the microphone, turn it on again and continue. You will get the same question, and its time is still running.');
+    setError(T('We could not hear you. Close other apps that may be using the microphone, turn it on again and continue. You will get the same question, and its time is still running.', 'നിങ്ങളുടെ ശബ്ദം കേൾക്കാൻ കഴിഞ്ഞില്ല. മൈക്ക് ഉപയോഗിക്കുന്ന മറ്റ് ആപ്പുകൾ അടയ്ക്കുക, മൈക്ക് വീണ്ടും ഓണാക്കി തുടരുക. അതേ ചോദ്യം വീണ്ടും കിട്ടും. അതിന്റെ സമയം ഓടിക്കൊണ്ടിരിക്കുന്നു.'));
     setPhase('check');
   };
 
@@ -511,7 +514,7 @@ const VideoInterview = () => {
       try { await reopen(); } catch { /* checked below */ }
       if (!micWorks(streamRef.current)) {
         deviceLost('mic_lost');
-        setError('Your microphone stopped working. Close other apps that may be using it, then turn it on again.');
+        setError(T('Your microphone stopped working. Close other apps that may be using it, then turn it on again.', 'നിങ്ങളുടെ മൈക്ക് പ്രവർത്തിക്കുന്നില്ല. അത് ഉപയോഗിക്കുന്ന മറ്റ് ആപ്പുകൾ അടച്ച ശേഷം വീണ്ടും ഓണാക്കുക.'));
         setBusy(false);
         return;
       }
@@ -534,7 +537,7 @@ const VideoInterview = () => {
       if (spoken) playVoice(spoken, setSpeaking);
     } catch (err) {
       if (err.response?.status === 410) load();
-      else setError(messageOf(err, 'Could not load the question. Check your connection and try again.'));
+      else setError(T(messageOf(err, 'Could not load the question. Check your connection and try again.'), 'ചോദ്യം ലോഡ് ചെയ്യാൻ കഴിഞ്ഞില്ല. ഇന്റർനെറ്റ് കണക്ഷൻ നോക്കി വീണ്ടും ശ്രമിക്കുക.'));
     } finally { setBusy(false); }
   };
 
@@ -597,58 +600,71 @@ const VideoInterview = () => {
   if (phase === 'done') {
     return (
       <Shell>
-        <Notice icon={CheckCircle2} tone="text-emerald-600" title="Interview complete">
-          Thank you. Your answers for {info?.jobTitle} have been received. Our team will review them and contact you. You can close this page.
+        <Notice icon={CheckCircle2} tone="text-emerald-600" title={T('Interview complete', 'ഇന്റർവ്യൂ പൂർത്തിയായി')}>
+          {T(`Thank you. Your answers for ${info?.jobTitle} have been received. Our team will review them and contact you. You can close this page.`, `നന്ദി. ${info?.jobTitle} ജോലിക്കുള്ള നിങ്ങളുടെ ഉത്തരങ്ങൾ കിട്ടി. ഞങ്ങളുടെ ടീം അവ നോക്കിയ ശേഷം നിങ്ങളെ ബന്ധപ്പെടും. ഈ പേജ് ഇനി അടയ്ക്കാം.`)}
         </Notice>
+      </Shell>
+    );
+  }
+
+  if (phase === 'language') {
+    return (
+      <Shell>
+        <Card>
+          <h2 className="text-xl font-semibold text-center">Choose your language<span lang="ml" className="block mt-1">ഭാഷ തിരഞ്ഞെടുക്കുക</span></h2>
+          <div className="grid gap-3 mt-6">
+            {[['en', 'English', 'Questions in English'], ['ml', 'മലയാളം', 'ചോദ്യങ്ങൾ മലയാളത്തിൽ']].map(([value, label, hint]) => (
+              <button key={value} type="button" lang={value} onClick={() => { setLanguage(value); setPhase('welcome'); }}
+                className="min-h-20 px-4 py-3 border-2 border-[#8a6d3f] hover:bg-[#8a6d3f]/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7a5f35]">
+                <span className="block text-xl font-semibold">{label}</span>
+                <span className="block text-sm mt-0.5">{hint}</span>
+              </button>
+            ))}
+          </div>
+        </Card>
       </Shell>
     );
   }
 
   if (phase === 'welcome') {
     const minutes = Math.ceil(info.totalSeconds / 60) + 2;
+    const deadline = new Date(info.expiresAt).toLocaleString(T([], 'ml'), { dateStyle: 'medium', timeStyle: 'short' });
     return (
       <Shell>
         <Card>
-          <h2 className="text-xl font-semibold">Hello</h2>
+          <h2 className="text-xl font-semibold">{T('Hello', 'നമസ്കാരം')}</h2>
           <p className="text-sm leading-relaxed mt-2">
-            This is your video interview for <strong>{info.jobTitle}</strong>. It takes about {minutes} minutes. Please finish it by{' '}
-            {new Date(info.expiresAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}.
+            {T('This is your video interview for ', 'ഇത് നിങ്ങളുടെ വീഡിയോ ഇന്റർവ്യൂ ആണ്. ജോലി: ')}<strong>{info.jobTitle}</strong>.{' '}
+            {T(`It takes about ${minutes} minutes. Please finish it by ${deadline}.`, `ഏകദേശം ${minutes} മിനിറ്റ് എടുക്കും. ${deadline}-ന് മുമ്പ് പൂർത്തിയാക്കുക.`)}
           </p>
           {info.language === 'choice' && (
-            <fieldset className="mt-5">
-              <legend className="text-sm font-semibold">Show the questions in</legend>
-              <div className="grid grid-cols-2 gap-3 mt-2">
-                {[['en', 'English'], ['ml', 'മലയാളം']].map(([value, label]) => (
-                  <label key={value} className={`min-h-12 flex items-center justify-center gap-2 border text-sm font-semibold cursor-pointer ${language === value ? 'border-[#8a6d3f] bg-[#8a6d3f]/10' : 'luxury-border-thin'}`}>
-                    <input type="radio" name="language" value={value} checked={language === value} onChange={() => setLanguage(value)} className="accent-[#8a6d3f]" /> {label}
-                  </label>
-                ))}
-              </div>
-            </fieldset>
+            <button type="button" onClick={() => setPhase('language')} className="min-h-11 text-sm font-semibold underline underline-offset-4">{T('Change language · ഭാഷ മാറ്റുക', 'ഭാഷ മാറ്റുക · Change language')}</button>
           )}
-          <ul className="text-sm leading-relaxed mt-5 space-y-3">
-            {info.interviewer && <Rule icon={Volume2}>An AI interviewer asks the questions. No person is watching live. You can answer in Malayalam or English.</Rule>}
-            <Rule icon={Video}>{info.questionCount} questions, shown one at a time. Answer by speaking to the camera.</Rule>
+          <ul className="text-sm leading-relaxed mt-3 space-y-3">
+            {info.interviewer && <Rule icon={Volume2}>{T('An AI interviewer asks the questions. No person is watching live. You can answer in Malayalam or English.', 'AI ആണ് ചോദ്യങ്ങൾ ചോദിക്കുന്നത്. ആരും ലൈവ് ആയി കാണുന്നില്ല. മലയാളത്തിലോ ഇംഗ്ലീഷിലോ ഉത്തരം പറയാം.')}</Rule>}
+            <Rule icon={Video}>{T(`${info.questionCount} questions, shown one at a time. Answer by speaking to the camera.`, `${info.questionCount} ചോദ്യങ്ങൾ, ഓരോന്നായി കാണിക്കും. ക്യാമറ നോക്കി സംസാരിച്ച് ഉത്തരം പറയുക.`)}</Rule>
             <Rule icon={Clock}>
-              {info.prepSeconds ? `You get ${info.prepSeconds} seconds to read each question. ` : ''}Recording then starts by itself, for up to {info.answerSeconds} seconds. Each question can be answered once.
+              {info.prepSeconds > 0 && T(`You get ${info.prepSeconds} seconds to read each question. A countdown shows when recording starts. `, `ഓരോ ചോദ്യവും വായിക്കാൻ ${info.prepSeconds} സെക്കൻഡ് കിട്ടും. റെക്കോർഡിങ് തുടങ്ങുന്നതിന് മുമ്പ് കൗണ്ട്ഡൗൺ കാണിക്കും. `)}
+              {T(`Recording starts by itself, for up to ${info.answerSeconds} seconds. Each question can be answered once.`, `റെക്കോർഡിങ് തനിയെ തുടങ്ങും, പരമാവധി ${info.answerSeconds} സെക്കൻഡ്. ഓരോ ചോദ്യത്തിനും ഒരു തവണ മാത്രം ഉത്തരം പറയാം.`)}
             </Rule>
-            <Rule icon={Mic}>Turn on Do Not Disturb if you can. If a call interrupts an answer, you will get a different question.</Rule>
-            <Rule icon={AlertCircle}><strong>This link can be started only once.</strong> After you start, do not close or refresh this page.</Rule>
-            <Rule icon={Eye}>Stay on this page, and be alone in a quiet, bright place. It is fine to look around while you think.</Rule>
+            <Rule icon={Mic}>{T('Turn on Do Not Disturb if you can. If a call interrupts an answer, you will get a different question.', 'കഴിയുമെങ്കിൽ ഫോണിൽ Do Not Disturb ഓണാക്കുക. ഉത്തരം പറയുമ്പോൾ കോൾ വന്നാൽ വേറൊരു ചോദ്യം കിട്ടും.')}</Rule>
+            <Rule icon={AlertCircle}><strong>{T('This link can be started only once.', 'ഈ ലിങ്ക് ഒരു തവണ മാത്രമേ തുടങ്ങാൻ കഴിയൂ.')}</strong> {T('After you start, do not close or refresh this page.', 'തുടങ്ങിയ ശേഷം ഈ പേജ് അടയ്ക്കുകയോ റീഫ്രഷ് ചെയ്യുകയോ ചെയ്യരുത്.')}</Rule>
+            <Rule icon={Eye}>{T('Stay on this page, and be alone in a quiet, bright place. It is fine to look around while you think.', 'ഈ പേജിൽ തന്നെ തുടരുക. നല്ല വെളിച്ചമുള്ള, ശാന്തമായ സ്ഥലത്ത് തനിച്ചിരിക്കുക. ആലോചിക്കുമ്പോൾ ചുറ്റും നോക്കുന്നതിൽ കുഴപ്പമില്ല.')}</Rule>
           </ul>
           <div className="mt-6 p-4 border luxury-border-thin text-[13px] leading-relaxed">
-            <p className="flex items-center gap-2 font-semibold"><ShieldCheck size={16} className="text-[#8a6d3f] dark:text-[#c5a880]" /> What we record</p>
+            <p className="flex items-center gap-2 font-semibold"><ShieldCheck size={16} className="text-[#8a6d3f] dark:text-[#c5a880]" /> {T('What we record', 'ഞങ്ങൾ റെക്കോർഡ് ചെയ്യുന്നത്')}</p>
             <p className="mt-2">
-              Your video and voice are recorded and shared with our hiring team. AI turns your answers into text and suggests a score. During the
-              interview, your browser checks whether you leave the page, look away, or have someone with you. That check runs on your own device and only
-              notes such as “looked away for 5 seconds” are sent to us.{info.checksRecording && ' AI also checks the recording for other voices, a phone or notes, and reading aloud.'} A person reviews the result.
+              {T('Your video and voice are recorded and shared with our hiring team. AI turns your answers into text and suggests a score. During the interview, your browser checks whether you leave the page, look away, or have someone with you. That check runs on your own device and only notes such as “looked away for 5 seconds” are sent to us.',
+                'നിങ്ങളുടെ വീഡിയോയും ശബ്ദവും റെക്കോർഡ് ചെയ്ത് ഞങ്ങളുടെ റിക്രൂട്ട്മെന്റ് ടീമിന് നൽകും. AI നിങ്ങളുടെ ഉത്തരങ്ങൾ എഴുത്താക്കി മാറ്റുകയും ഒരു സ്കോർ നിർദ്ദേശിക്കുകയും ചെയ്യും. ഇന്റർവ്യൂവിനിടെ നിങ്ങൾ പേജ് വിട്ടുപോകുന്നുണ്ടോ, മറ്റെവിടെയെങ്കിലും നോക്കുന്നുണ്ടോ, കൂടെ ആരെങ്കിലും ഉണ്ടോ എന്ന് ബ്രൗസർ പരിശോധിക്കും. ഈ പരിശോധന നിങ്ങളുടെ ഫോണിൽ തന്നെയാണ് നടക്കുന്നത്. “5 സെക്കൻഡ് മാറി നോക്കി” എന്നതുപോലുള്ള കുറിപ്പുകൾ മാത്രമേ ഞങ്ങൾക്ക് അയക്കൂ.')}
+              {info.checksRecording && T(' AI also checks the recording for other voices, a phone or notes, and reading aloud.', ' റെക്കോർഡിങ്ങിൽ മറ്റാരുടെയെങ്കിലും ശബ്ദം, ഫോൺ, കുറിപ്പുകൾ, നോക്കി വായിക്കൽ എന്നിവ ഉണ്ടോ എന്നും AI പരിശോധിക്കും.')}
+              {T(' A person reviews the result.', ' അവസാനം ഒരു വ്യക്തി ഫലം പരിശോധിക്കും.')}
             </p>
             <label className="flex items-start gap-3 mt-4 cursor-pointer">
               <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} className="mt-0.5 h-5 w-5 shrink-0 accent-[#8a6d3f]" />
-              <span>I agree to be recorded and assessed in this way for my job application.</span>
+              <span>{T('I agree to be recorded and assessed in this way for my job application.', 'എന്റെ ജോലി അപേക്ഷയ്ക്കായി ഈ രീതിയിൽ റെക്കോർഡ് ചെയ്യാനും വിലയിരുത്താനും ഞാൻ സമ്മതിക്കുന്നു.')}</span>
             </label>
           </div>
-          <Button onClick={() => setPhase('check')} disabled={!consent} className="mt-6">Continue</Button>
+          <Button onClick={() => setPhase('check')} disabled={!consent} className="mt-6">{T('Continue', 'തുടരുക')}</Button>
         </Card>
       </Shell>
     );
@@ -657,44 +673,44 @@ const VideoInterview = () => {
   if (phase === 'check') {
     if (!canRecord()) {
       return (
-        <Shell><Notice icon={AlertCircle} title="Open this in Chrome or Safari">This browser cannot record video. Copy your interview link and open it in Chrome or Safari.</Notice></Shell>
+        <Shell><Notice icon={AlertCircle} title={T('Open this in Chrome or Safari', 'ഇത് Chrome-ലോ Safari-യിലോ തുറക്കുക')}>{T('This browser cannot record video. Copy your interview link and open it in Chrome or Safari.', 'ഈ ബ്രൗസറിൽ വീഡിയോ റെക്കോർഡ് ചെയ്യാൻ കഴിയില്ല. ഇന്റർവ്യൂ ലിങ്ക് കോപ്പി ചെയ്ത് Chrome-ലോ Safari-യിലോ തുറക്കുക.')}</Notice></Shell>
       );
     }
     const faceOk = tracking === 'ok' || tracking === 'unavailable';
     return (
       <Shell>
         <Card>
-          <h2 className="text-xl font-semibold">Check your camera and microphone</h2>
+          <h2 className="text-xl font-semibold">{T('Check your camera and microphone', 'ക്യാമറയും മൈക്കും പരിശോധിക്കാം')}</h2>
           {swapped === index && (
             <p role="status" className="text-sm leading-relaxed mt-3 p-3 border luxury-border-thin">
-              <strong>Your answer was interrupted, perhaps by a call.</strong> That question is dropped and will not count. When you are ready, turn on your camera and microphone to get a different question. There is no hurry.
+              <strong>{T('Your answer was interrupted, perhaps by a call.', 'നിങ്ങളുടെ ഉത്തരം ഇടയ്ക്ക് മുറിഞ്ഞു, ഒരു കോൾ വന്നതാകാം.')}</strong> {T('That question is dropped and will not count. When you are ready, turn on your camera and microphone to get a different question. There is no hurry.', 'ആ ചോദ്യം ഒഴിവാക്കി, അത് കണക്കാക്കില്ല. തയ്യാറാകുമ്പോൾ ക്യാമറയും മൈക്കും ഓണാക്കുക, വേറൊരു ചോദ്യം കിട്ടും. തിരക്കില്ല.')}
             </p>
           )}
-          {index > 0 && <p className="text-sm mt-2">You will continue from question {index + 1} of {info.questionCount}.</p>}
+          {index > 0 && <p className="text-sm mt-2">{T(`You will continue from question ${index + 1} of ${info.questionCount}.`, `${info.questionCount}-ൽ ${index + 1}-ാമത്തെ ചോദ്യം മുതൽ തുടരാം.`)}</p>}
           {camera === 'on' ? (
             <>
               <Preview attach={attachVideo} held={heldRef} className="mt-5 aspect-[4/3]" />
               <ul className="mt-4 space-y-2 text-sm" aria-live="polite">
                 <CheckRow ok={faceOk}>
                   {{
-                    loading: 'Getting ready…',
-                    no_face: 'We cannot see your face. Move into the light and face the camera.',
-                    multiple_faces: 'Please make sure you are alone.',
-                    unavailable: 'Camera is working',
-                  }[tracking] || 'We can see your face. Look straight at the screen.'}
+                    loading: T('Getting ready…', 'തയ്യാറാകുന്നു…'),
+                    no_face: T('We cannot see your face. Move into the light and face the camera.', 'നിങ്ങളുടെ മുഖം കാണുന്നില്ല. വെളിച്ചത്തിലേക്ക് മാറി ക്യാമറ നോക്കുക.'),
+                    multiple_faces: T('Please make sure you are alone.', 'നിങ്ങൾ തനിച്ചാണെന്ന് ഉറപ്പാക്കുക.'),
+                    unavailable: T('Camera is working', 'ക്യാമറ പ്രവർത്തിക്കുന്നു'),
+                  }[tracking] || T('We can see your face. Look straight at the screen.', 'നിങ്ങളുടെ മുഖം കാണുന്നുണ്ട്. സ്ക്രീനിലേക്ക് നേരെ നോക്കുക.')}
                 </CheckRow>
-                <CheckRow ok={heard}>{heard ? 'Microphone is working' : 'Say “hello” to test your microphone'}</CheckRow>
+                <CheckRow ok={heard}>{heard ? T('Microphone is working', 'മൈക്ക് പ്രവർത്തിക്കുന്നു') : T('Say “hello” to test your microphone', 'മൈക്ക് പരിശോധിക്കാൻ “ഹലോ” എന്ന് പറയുക')}</CheckRow>
               </ul>
               <Button onClick={begin} disabled={busy || !((heard && faceOk) || waited)} className="mt-6">
-                {busy && <Loader2 size={16} className="animate-spin" />} {index > 0 || swapped === 0 ? 'Continue interview' : 'Start interview'}
+                {busy && <Loader2 size={16} className="animate-spin" />} {index > 0 || swapped === 0 ? T('Continue interview', 'ഇന്റർവ്യൂ തുടരുക') : T('Start interview', 'ഇന്റർവ്യൂ തുടങ്ങുക')}
               </Button>
-              <p className="text-[13px] text-center mt-3">After you start, do not close or refresh this page.</p>
+              <p className="text-[13px] text-center mt-3">{T('After you start, do not close or refresh this page.', 'തുടങ്ങിയ ശേഷം ഈ പേജ് അടയ്ക്കുകയോ റീഫ്രഷ് ചെയ്യുകയോ ചെയ്യരുത്.')}</p>
             </>
           ) : (
             <>
-              <p className="text-sm leading-relaxed mt-2">Your browser will ask for permission. Please choose Allow.</p>
+              <p className="text-sm leading-relaxed mt-2">{T('Your browser will ask for permission. Please choose Allow.', 'ബ്രൗസർ അനുമതി ചോദിക്കും. Allow തിരഞ്ഞെടുക്കുക.')}</p>
               <Button onClick={startCamera} disabled={camera === 'starting'} className="mt-6">
-                {camera === 'starting' ? <Loader2 size={16} className="animate-spin" /> : <Video size={16} />} Turn on camera and microphone
+                {camera === 'starting' ? <Loader2 size={16} className="animate-spin" /> : <Video size={16} />} {T('Turn on camera and microphone', 'ക്യാമറയും മൈക്കും ഓണാക്കുക')}
               </Button>
             </>
           )}
@@ -708,13 +724,13 @@ const VideoInterview = () => {
     return (
       <Shell>
         <Card>
-          <Step index={index} count={info.questionCount} />
-          <h2 className="text-xl font-semibold mt-3">{swapped === index ? 'Ready for the new question?' : index === 0 ? 'Ready for the first question?' : 'Answer saved. Ready for the next one?'}</h2>
+          <Step index={index} count={info.questionCount} T={T} />
+          <h2 className="text-xl font-semibold mt-3">{swapped === index ? T('Ready for the new question?', 'പുതിയ ചോദ്യത്തിന് തയ്യാറാണോ?') : index === 0 ? T('Ready for the first question?', 'ആദ്യത്തെ ചോദ്യത്തിന് തയ്യാറാണോ?') : T('Answer saved. Ready for the next one?', 'ഉത്തരം സേവ് ആയി. അടുത്തതിന് തയ്യാറാണോ?')}</h2>
           <p className="text-sm leading-relaxed mt-2">
-            The time starts when you press the button.{' '}
-            {info.prepSeconds ? `You will have ${info.prepSeconds} seconds to read, then recording starts by itself.` : 'Recording starts straight away.'}
+            {T('The time starts when you press the button.', 'ബട്ടൺ അമർത്തുമ്പോൾ സമയം തുടങ്ങും.')}{' '}
+            {info.prepSeconds ? T(`You will have ${info.prepSeconds} seconds to read, then recording starts by itself.`, `വായിക്കാൻ ${info.prepSeconds} സെക്കൻഡ് കിട്ടും. പിന്നെ റെക്കോർഡിങ് തനിയെ തുടങ്ങും.`) : T('Recording starts straight away.', 'റെക്കോർഡിങ് ഉടനെ തുടങ്ങും.')}
           </p>
-          <Button onClick={showQuestion} disabled={busy} className="mt-6">{busy && <Loader2 size={16} className="animate-spin" />} {busy ? 'Preparing your question…' : `Show question ${index + 1}`}</Button>
+          <Button onClick={showQuestion} disabled={busy} className="mt-6">{busy && <Loader2 size={16} className="animate-spin" />} {busy ? T('Preparing your question…', 'ചോദ്യം തയ്യാറാക്കുന്നു…') : T(`Show question ${index + 1}`, `ചോദ്യം ${index + 1} കാണിക്കുക`)}</Button>
           <ErrorText>{error}</ErrorText>
         </Card>
       </Shell>
@@ -725,10 +741,10 @@ const VideoInterview = () => {
     return (
       <Shell>
         <Card>
-          <Step index={index} count={info.questionCount} />
-          <h2 role="status" className="text-xl font-semibold mt-3">Your answer was interrupted</h2>
-          <p className="text-sm leading-relaxed mt-2">{phase === 'replacing' ? 'Getting a different question for you…' : 'We could not get a different question. Check your connection and try again. Please keep this page open.'}</p>
-          {phase === 'replaceError' && <Button onClick={replace} className="mt-6"><RefreshCw size={16} /> Try again</Button>}
+          <Step index={index} count={info.questionCount} T={T} />
+          <h2 role="status" className="text-xl font-semibold mt-3">{T('Your answer was interrupted', 'നിങ്ങളുടെ ഉത്തരം ഇടയ്ക്ക് മുറിഞ്ഞു')}</h2>
+          <p className="text-sm leading-relaxed mt-2">{phase === 'replacing' ? T('Getting a different question for you…', 'വേറൊരു ചോദ്യം എടുക്കുന്നു…') : T('We could not get a different question. Check your connection and try again. Please keep this page open.', 'വേറൊരു ചോദ്യം എടുക്കാൻ കഴിഞ്ഞില്ല. ഇന്റർനെറ്റ് കണക്ഷൻ നോക്കി വീണ്ടും ശ്രമിക്കുക. ഈ പേജ് അടയ്ക്കരുത്.')}</p>
+          {phase === 'replaceError' && <Button onClick={replace} className="mt-6"><RefreshCw size={16} /> {T('Try again', 'വീണ്ടും ശ്രമിക്കുക')}</Button>}
         </Card>
       </Shell>
     );
@@ -738,18 +754,18 @@ const VideoInterview = () => {
     return (
       <Shell>
         <Card>
-          <Step index={index} count={info.questionCount} />
+          <Step index={index} count={info.questionCount} T={T} />
           {phase === 'saving' ? (
             <div role="status">
-              <h2 className="text-xl font-semibold mt-3">Saving your answer…</h2>
-              <p className="text-sm mt-2">Please keep this page open.</p>
+              <h2 className="text-xl font-semibold mt-3">{T('Saving your answer…', 'ഉത്തരം സേവ് ചെയ്യുന്നു…')}</h2>
+              <p className="text-sm mt-2">{T('Please keep this page open.', 'ഈ പേജ് അടയ്ക്കരുത്.')}</p>
               <div className="h-1.5 bg-black/10 dark:bg-white/10 mt-5"><div className="h-full bg-[#8a6d3f] transition-all" style={{ width: `${progress}%` }} /></div>
             </div>
           ) : (
             <>
-              <h2 className="text-xl font-semibold mt-3">Your answer is not saved yet</h2>
+              <h2 className="text-xl font-semibold mt-3">{T('Your answer is not saved yet', 'ഉത്തരം ഇതുവരെ സേവ് ആയിട്ടില്ല')}</h2>
               <ErrorText>{error}</ErrorText>
-              <Button onClick={save} className="mt-6"><RefreshCw size={16} /> Try again</Button>
+              <Button onClick={save} className="mt-6"><RefreshCw size={16} /> {T('Try again', 'വീണ്ടും ശ്രമിക്കുക')}</Button>
             </>
           )}
         </Card>
@@ -759,27 +775,32 @@ const VideoInterview = () => {
 
   const recording = phase === 'recording';
   const warning = recording && {
-    no_face: 'We cannot see your face',
-    multiple_faces: 'Someone else is in view',
+    no_face: T('We cannot see your face', 'നിങ്ങളുടെ മുഖം കാണുന്നില്ല'),
+    multiple_faces: T('Someone else is in view', 'മറ്റൊരാൾ കൂടി കാണുന്നുണ്ട്'),
   }[tracking];
   return (
     <Shell wide guarded>
-      <div className="flex items-center justify-between gap-3">
-        <Step index={index} count={info.questionCount} />
-        <span className={`flex items-center gap-2 text-sm font-semibold tabular-nums ${recording ? 'text-rose-700 dark:text-rose-400' : ''}`}>
-          {recording && <span className="h-2.5 w-2.5 rounded-full bg-rose-600 animate-pulse" aria-hidden />}
-          {!recording ? 'Recording starts in' : live ? 'Recording' : 'Starting the recorder…'} {(!recording || live) && clock(left)}
-        </span>
-      </div>
+      <Step index={index} count={info.questionCount} T={T} />
       <h2 className="text-lg sm:text-2xl font-semibold leading-snug mt-4 select-none">{question}</h2>
-      <div className="relative mt-5">
+      {/* Across the picture, where people are looking, so nobody misses that it is recording. */}
+      <p role="timer" className={`mt-5 min-h-12 px-3 flex items-center justify-center gap-2.5 text-base sm:text-lg font-semibold tabular-nums text-white ${recording ? 'bg-rose-700' : 'bg-[#2a231c]'}`}>
+        {recording && <span className="h-3 w-3 rounded-full bg-white animate-pulse" aria-hidden />}
+        {!recording ? T('Recording starts in', 'റെക്കോർഡിങ് തുടങ്ങാൻ') : live ? T('Recording. Speak now', 'റെക്കോർഡ് ചെയ്യുന്നു. സംസാരിക്കാം') : T('Starting the recorder…', 'റെക്കോർഡിങ് തുടങ്ങുന്നു…')}
+        {(!recording || live) && <span>{clock(left)}</span>}
+      </p>
+      <div className="relative">
         {info.interviewer ? (
           <>
-            <Interviewer speaking={speaking} listening={recording && live} />
+            <Interviewer speaking={speaking} listening={recording && live} labels={T(['AI interviewer', 'speaking', 'listening'], ['AI ഇന്റർവ്യൂവർ', 'സംസാരിക്കുന്നു', 'കേൾക്കുന്നു'])} />
             {/* Small, as in a video call: people can see they are in the picture without watching themselves. */}
             <div className="absolute right-3 bottom-3 w-[27%] max-w-36 border-2 border-white shadow-lg overflow-hidden"><Preview attach={attachVideo} held={heldRef} className="aspect-[3/4] sm:aspect-[4/3]" /></div>
           </>
         ) : <Preview attach={attachVideo} held={heldRef} className="aspect-[4/3] sm:aspect-video" />}
+        {!recording && left > 0 && left <= COUNTDOWN_MS && (
+          <div className="absolute inset-0 flex items-center justify-center bg-black/35" aria-hidden="true">
+            <span key={Math.ceil(left / 1000)} className="h-32 w-32 sm:h-40 sm:w-40 rounded-full bg-rose-700 border-4 border-white text-white text-7xl sm:text-8xl font-bold flex items-center justify-center tabular-nums shadow-2xl">{Math.ceil(left / 1000)}</span>
+          </div>
+        )}
         {warning && (
           <p role="status" className="absolute inset-x-0 top-0 bg-amber-300 text-black text-sm font-semibold text-center py-2">{warning}</p>
         )}
@@ -787,28 +808,29 @@ const VideoInterview = () => {
       {voice && !recording && (
         <button type="button" onClick={() => playVoice(voice, setSpeaking)} disabled={speaking}
           className="mx-auto mt-3 min-h-11 px-4 flex items-center gap-2 text-sm font-semibold underline underline-offset-4 disabled:opacity-50">
-          <Volume2 size={16} /> {speaking ? 'Reading the question…' : 'Read again'}
+          <Volume2 size={16} /> {speaking ? T('Reading the question…', 'ചോദ്യം വായിക്കുന്നു…') : T('Read again', 'വീണ്ടും വായിക്കുക')}
         </button>
       )}
       {recording && confirming && !finishing ? (
         <div role="group" aria-labelledby="confirm-finish" className="mt-5">
           <p id="confirm-finish" role="status" className="text-center font-semibold">
-            {index + 1 < info.questionCount ? 'Finish this answer and go to the next question?' : 'Finish this answer and end the interview?'}
+            {index + 1 < info.questionCount ? T('Finish this answer and go to the next question?', 'ഈ ഉത്തരം നിർത്തി അടുത്ത ചോദ്യത്തിലേക്ക് പോകട്ടെ?') : T('Finish this answer and end the interview?', 'ഈ ഉത്തരം നിർത്തി ഇന്റർവ്യൂ അവസാനിപ്പിക്കട്ടെ?')}
           </p>
-          <p className="text-center text-sm mt-1">You cannot record it again. We are still recording.</p>
+          <p className="text-center text-sm mt-1">{T('You cannot record it again. We are still recording.', 'ഇത് വീണ്ടും റെക്കോർഡ് ചെയ്യാൻ കഴിയില്ല. ഇപ്പോഴും റെക്കോർഡ് ചെയ്യുന്നുണ്ട്.')}</p>
           {/* "Keep answering" takes the old button's place, so a double tap does not finish. */}
-          <Button onClick={() => setConfirming(false)} className="mt-4"><Mic size={16} /> Keep answering</Button>
+          <Button onClick={() => setConfirming(false)} className="mt-4"><Mic size={16} /> {T('Keep answering', 'ഉത്തരം തുടരുക')}</Button>
           <button type="button" onClick={() => recordingRef.current?.stop()}
             className="w-full min-h-12 mt-3 border border-current text-sm font-semibold flex items-center justify-center gap-2 focus-visible:outline-2 focus-visible:outline-offset-2">
-            <Square size={14} fill="currentColor" /> Yes, finish
+            <Square size={14} fill="currentColor" /> {T('Yes, finish', 'അതെ, നിർത്തുക')}
           </button>
         </div>
       ) : recording ? (
         <Button onClick={() => setConfirming(true)} disabled={finishing || !live} className="mt-5">
-          {finishing ? <Loader2 size={16} className="animate-spin" /> : <Square size={14} fill="currentColor" />} {finishing ? 'Finishing…' : 'Finish answer'}
+          {finishing ? <Loader2 size={16} className="animate-spin" /> : <Square size={14} fill="currentColor" />} {finishing ? T('Finishing…', 'പൂർത്തിയാക്കുന്നു…') : T('Finish answer', 'ഉത്തരം പൂർത്തിയായി')}
         </Button>
       ) : (
-        <Button onClick={() => { timing.current.prepEnds = performance.now(); }} className="mt-5"><Mic size={16} /> Start answering now</Button>
+        // A short countdown even then, so nobody is caught by surprise.
+        <Button disabled={left <= 3000} onClick={() => { stopVoice(); timing.current.prepEnds = Math.min(timing.current.prepEnds, performance.now() + 3000); setLeft(timing.current.prepEnds - performance.now()); }} className="mt-5"><Mic size={16} /> {T('Start answering now', 'ഇപ്പോൾ ഉത്തരം പറയാം')}</Button>
       )}
     </Shell>
   );
@@ -882,7 +904,7 @@ const CheckRow = ({ ok, children }) => (
     <span>{children}</span>
   </li>
 );
-const Step = ({ index, count }) => <p className="text-sm font-semibold text-[#8a6d3f] dark:text-[#c5a880]">Question {index + 1} of {count}</p>;
+const Step = ({ index, count, T }) => <p className="text-sm font-semibold text-[#8a6d3f] dark:text-[#c5a880]">{T(`Question ${index + 1} of ${count}`, `ചോദ്യം ${index + 1} / ${count}`)}</p>;
 const ErrorText = ({ children }) => (children ? <p role="alert" className="text-sm text-rose-700 dark:text-rose-400 mt-4 leading-relaxed">{children}</p> : null);
 // Mirrored for the candidate, as in a mirror; the recording itself is not.
 // A camera that starts or restarts is black for a moment, which looks like a fault:

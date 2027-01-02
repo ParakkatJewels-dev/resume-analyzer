@@ -31,7 +31,7 @@ export const mouthNow = () => {
   const now = performance.now();
   const guess = clock.seconds + (now - clock.at) / 1000;
   const real = player.currentTime;
-  const seconds = Math.abs(guess - real) > 0.12 ? real : guess + (real - guess) * 0.05;
+  const seconds = Math.abs(guess - real) > 0.35 ? real : guess + (real - guess) * 0.05;
   clock = { at: now, seconds };
   return mouthAt(mouth, seconds);
 };

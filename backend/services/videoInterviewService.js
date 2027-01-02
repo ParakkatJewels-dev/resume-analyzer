@@ -147,7 +147,9 @@ async function sendInvite(row) {
     let translations = [];
     if (config.language !== 'en') {
       const all = [...asked, ...built.spares].map((q) => q.text);
-      const done = await InterviewAi.translateQuestions(settings, all).catch((err) => {
+      // Once more before giving up: without it the applicant cannot choose Malayalam.
+      const translate = () => InterviewAi.translateQuestions(settings, all);
+      const done = await translate().catch(() => null).then((list) => list || translate()).catch((err) => {
         console.error('[interview] translation unavailable, asking in English:', err.message);
         return null;
       });

@@ -27,7 +27,7 @@ const SWITCHES = [
   { key: 'checkRecording', label: 'Check recordings for cheating signs', hint: 'Other voices, a phone or notes, and reading aloud. Hints for your team only.' },
 ];
 
-export const defaultInterview = { enabled: false, minScore: 60, questions: [], aiQuestions: 3, prepSeconds: 15, answerSeconds: 90, expiryDays: 5, brief: '', mustHaves: [], language: 'en', interviewer: true, shuffle: true, followUp: true, checkRecording: true, scoring: { relevance: 5, evidence: 5, knowledge: 5, clarity: 5, notes: '' } };
+export const defaultInterview = { enabled: false, minScore: 60, questions: [], aiQuestions: 3, prepSeconds: 15, answerSeconds: 90, expiryDays: 5, brief: '', mustHaves: [], language: 'choice', interviewer: true, shuffle: true, followUp: true, checkRecording: true, scoring: { relevance: 5, evidence: 5, knowledge: 5, clarity: 5, notes: '' } };
 
 // `key` only keeps React's list stable while questions are moved around.
 export const toRows = (questions) => questions.map((q) => ({ text: '', points: '', seconds: 0, ...q, key: crypto.randomUUID() }));
@@ -109,9 +109,9 @@ const InterviewSettingsFields = ({ value, onChange, job }) => {
         <label className="block space-y-1 max-w-xs">
           <span className={hintCls}>Question language</span>
           <select value={value.language} onChange={(e) => set({ language: e.target.value })} className={inputCls}>
-            <option value="en">As written (English)</option>
-            <option value="ml">Malayalam</option>
-            <option value="choice">Applicant chooses</option>
+            <option value="choice">Applicant chooses English or Malayalam first</option>
+            <option value="en">English only</option>
+            <option value="ml">Malayalam only</option>
           </select>
         </label>
         <div className="grid sm:grid-cols-2 gap-3">
