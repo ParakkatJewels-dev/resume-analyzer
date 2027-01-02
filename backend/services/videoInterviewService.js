@@ -196,9 +196,15 @@ async function sendInvite(row) {
 // the next run carries on from there.
 const MIN_RECORDING_BYTES = 1000;
 
+// People say well over one word a second. Far fewer in a long answer means that
+// the AI probably missed part of it (or that the person was mostly silent).
+const spokenWords = (text) => text.replace(/\[[^\]]*\]/g, ' ').split(/\s+/).filter(Boolean).length;
+const looksIncomplete = (text, ms) => ms >= 20000 && spokenWords(text) < (ms / 1000) * 0.6;
+
 // Write down one recorded answer, and note anything a reviewer should look at.
 // Saved straight away, so a retry never pays for the same answer twice.
-async function readAnswer(settings, row, answer) {
+// `quick`: someone is waiting for the next question, so there is no second try.
+async function readAnswer(settings, row, answer, { quick = false } = {}) {
   const recording = await Storage.download(answer.video_path);
   // A broken recorder can leave a few bytes: nothing to send to the AI.
   if (recording.buffer.length < MIN_RECORDING_BYTES) {
@@ -206,7 +212,15 @@ async function readAnswer(settings, row, answer) {
     return { transcript: '', noticed: [] };
   }
   const signs = row.config?.checkRecording ? [] : undefined;
-  const transcript = await InterviewAi.transcribe(settings, { ...recording, signs });
+  let transcript = await InterviewAi.transcribe(settings, { ...recording, signs });
+  if (looksIncomplete(transcript, answer.duration_ms)) {
+    if (quick) return { transcript: '', noticed: [] }; // too little to ask about; scoring listens again
+    const second = await InterviewAi.transcribe(settings, { ...recording, again: true }).catch((err) => {
+      console.error('[interview] second transcription failed:', err.message);
+      return '';
+    });
+    if (spokenWords(second) > spokenWords(transcript)) transcript = second;
+  }
   await Repo.updateAnswer(row.id, answer.question_index, { transcript });
   const noticed = (signs || []).map(({ type, atMs }) => ({ interview_id: row.id, question_index: answer.question_index, type, duration_ms: 0, at_ms: atMs }));
   if (noticed.length) await Repo.addEvents(noticed);
@@ -224,7 +238,7 @@ async function prepareFollowUp(row) {
       const [settings, job, answers] = await Promise.all([SettingsRepo.get(), JobRepo.findById(row.job_id), Repo.listAnswers(row.id)]);
       const [answer] = answers.filter((a) => a.video_path && a.completed_at).sort((a, b) => (b.duration_ms || 0) - (a.duration_ms || 0));
       if (!answer || !job || !InterviewAi.transcriptionTarget(settings)) return row;
-      const transcript = answer.transcript ?? (await readAnswer(settings, row, answer)).transcript;
+      const transcript = answer.transcript ?? (await readAnswer(settings, row, answer, { quick: true })).transcript;
       if (!transcript) return row;
       const next = await InterviewAi.writeFollowUp(settings, job, { question: row.questions[answer.question_index], transcript, language: row.config.language });
       if (!next) return row;
@@ -265,6 +279,10 @@ async function evaluateInterview(row, { shouldStop = () => false } = {}) {
   if (shouldStop()) return 'paused';
   const lost = lostAnswers(events, transcripts);
   const result = await InterviewAi.evaluate(settings, job, row.questions, transcripts, lost, row.config?.guides);
+  const incomplete = answers.filter((a) => a.video_path && !lost.includes(a.question_index) && looksIncomplete(transcripts[a.question_index], a.duration_ms)).map((a) => a.question_index + 1);
+  if (incomplete.length) {
+    result.evaluation = { ...result.evaluation, concerns: [`Only a few words of question ${incomplete.join(', ')} could be written down, so its score may be too low. Please watch the answer yourself.`, ...(result.evaluation?.concerns || [])] };
+  }
   if (lost.length) {
     result.last_error = `Question ${lost.map((i) => i + 1).join(', ')} could not be recorded because of a camera or microphone problem, so it is not counted in the score. Ask the candidate again before you decide.`;
   }

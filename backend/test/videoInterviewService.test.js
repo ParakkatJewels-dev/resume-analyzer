@@ -119,6 +119,31 @@ test('scoring reuses saved transcripts and gives up after the last attempt', asy
   assert.equal(updates.at(-1).status, 'failed');
 });
 
+test('a long answer written down in a few words is read again, and flagged if that does not help', async () => {
+  const full = 'I connect the shop with a webhook and then '.repeat(5).trim();
+  const saved = [];
+  mock.method(Repo, 'listAnswers', async () => [{ question_index: 0, transcript: null, video_path: 'a', duration_ms: 48000 }]);
+  mock.method(Repo, 'listEvents', async () => []);
+  mock.method(Repo, 'updateAnswer', async (_, i, patch) => { saved.push(patch.transcript); });
+  mock.method(Storage, 'download', async () => ({ buffer: Buffer.alloc(2000), mime: 'video/webm' }));
+  mock.method(Ai, 'transcriptionTarget', () => ({}));
+  mock.method(Ai, 'evaluate', async () => ({ score: 50, evaluation: { concerns: ['Own concern'] } }));
+  const row = { ...queued, status: 'submitted', questions: ['Q1'] };
+  for (const [second, kept, concerns] of [
+    [async () => full, full, ['Own concern']],
+    [async () => 'webhook', 'shopify webhook [unclear] payment', null],
+    [async () => { throw new Error('down'); }, 'shopify webhook [unclear] payment', null],
+  ]) {
+    const transcribe = mock.method(Ai, 'transcribe', async (_, { again }) => (again ? second() : 'shopify webhook [unclear] payment'));
+    await Interviews.handleEvaluation(row);
+    assert.equal(transcribe.mock.callCount(), 2);
+    assert.equal(saved.at(-1), kept);
+    assert.equal(updates.at(-1).score, 50);
+    if (concerns) assert.deepEqual(updates.at(-1).evaluation.concerns, concerns);
+    else assert.match(updates.at(-1).evaluation.concerns[0], /question 1 could be written down.*watch/);
+  }
+});
+
 test('a new link replaces the old one and repeats only the interrupted question', async () => {
   const removed = mock.method(Repo, 'removeUnfinishedAnswer', async () => {});
   const events = mock.method(Repo, 'addEvents', async () => {});
@@ -245,7 +270,7 @@ const followUpWorld = ({ written, existing = null } = {}) => {
   mock.method(require('../models/settingsRepo'), 'get', async () => ({}));
   mock.method(require('../models/jobRepo'), 'findById', async () => ({ title: 'Synthetic' }));
   mock.method(Repo, 'findAnswer', async () => existing);
-  mock.method(Repo, 'listAnswers', async () => [[0, 9000], [1, 30000]].map(([i, ms]) => ({ question_index: i, duration_ms: ms, video_path: `v${i}`, completed_at: 'x', transcript: null })));
+  mock.method(Repo, 'listAnswers', async () => [[0, 4000], [1, 9000]].map(([i, ms]) => ({ question_index: i, duration_ms: ms, video_path: `v${i}`, completed_at: 'x', transcript: null })));
   mock.method(Repo, 'updateAnswer', async (_, i, patch) => { world.transcripts.push([i, patch.transcript]); });
   mock.method(Repo, 'addEvents', async (rows) => { world.events.push(...rows); });
   mock.method(Repo, 'update', async (_, patch, where) => { world.where = where; return { ...followUpRow, ...patch }; });
@@ -270,6 +295,10 @@ test('without a follow-up the standard question is asked; one that was shown nev
     followUpWorld({ written });
     assert.equal((await Interviews.prepareFollowUp(followUpRow)).questions[2], 'Standard?');
   }
+  const thin = followUpWorld(); // half a minute, three words: too little to ask about, and not kept for scoring
+  mock.method(Repo, 'listAnswers', async () => [{ question_index: 1, duration_ms: 30000, video_path: 'v1', completed_at: 'x', transcript: null }]);
+  assert.equal((await Interviews.prepareFollowUp(followUpRow)).questions[2], 'Standard?');
+  assert.deepEqual([thin.transcripts, thin.events, thin.write.mock.callCount()], [[], [], 0]);
   const world = followUpWorld({ existing: { started_at: 'x' } });
   assert.equal(await Interviews.prepareFollowUp(followUpRow), followUpRow);
   const dropped = { ...followUpRow, config: { ...followUpRow.config, replaced: [{ index: 2 }] } };

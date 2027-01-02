@@ -23,6 +23,7 @@ const COUNTDOWN_MS = 5000; // the big numbers before a recording
 const MIN_ANSWER_MS = 3000; // less than this left = time is up
 const STOP_WAIT_MS = 4000; // how long the browser may take to close a recording
 const FIRST_DATA_MS = 3000; // a healthy recorder delivers its first part within this
+const EARLY_MS = 8000; // lost this soon, the same answer can simply be started again
 const MIN_BYTES = 4000; // less than half a second of sound: a broken recorder can still send a few bytes
 const INTERRUPTED_MS = 4000; // silence this long is a call or another app, not a hiccup
 const RECOVER_MIN_MS = 10000; // less time left than this is not worth a second try
@@ -90,6 +91,7 @@ const VideoInterview = () => {
   const [tracking, setTracking] = useState('loading');
   const [finishing, setFinishing] = useState(false);
   const [confirming, setConfirming] = useState(false); // asked to finish, not yet sure
+  const [again, setAgain] = useState(false); // this answer had to be started again
   const [swapped, setSwapped] = useState(-1); // the question number that was just replaced
   const [live, setLive] = useState(false); // the recorder has delivered something
 
@@ -425,26 +427,42 @@ const VideoInterview = () => {
     // `lost`: the camera or microphone went away, rather than the person finishing.
     const stop = (lost = false) => {
       if (finished || waiting) return;
+      // Some phones close the microphone just after a recording starts, or never
+      // turn it on. A few seconds of silence in the middle is a call: see finish.
+      const now = performance.now();
+      const { tick } = hearingRef.current; // when the microphone last worked
+      if (lost && attempt === 1 && !document.hidden && now - began < EARLY_MS && (now - tick < 1000 || tick - began < 1500)) { startAgain(); return; }
       interrupted = lost;
       endedAt = performance.now();
       setFinishing(true);
       waiting = setTimeout(finish, STOP_WAIT_MS);
       stopParts();
     };
-    // Nothing arrives from either recorder: start again with a newly opened
-    // camera and microphone, and give the lost time back.
-    const firstData = setTimeout(async () => {
-      if (finished || waiting || hasData()) return;
-      if (attempt > 1) { stop(true); return; }
+    // Once per question: the same answer from the beginning, with a newly opened
+    // camera and microphone, and the lost time given back. During a call the new
+    // microphone stays silent, and the question is replaced as usual.
+    const startAgain = async () => {
       finished = true;
+      clearTimeout(firstData);
       recordingRef.current = null;
-      formatRef.current = (formatRef.current + 1) % FORMATS.length;
+      setLive(false);
+      setConfirming(false);
       stopParts();
       try {
         await reopen();
+        if (!micWorks(streamRef.current)) throw new Error('The microphone is still silent.');
+        setCamera('on');
         timing.current.ends += performance.now() - began;
+        setAgain(true);
         recordRef.current(attempt + 1);
       } catch { deviceLost('mic_lost'); saveOrRetry(); }
+    };
+    // Nothing arrives from either recorder.
+    const firstData = setTimeout(() => {
+      if (finished || waiting || hasData()) return;
+      if (attempt > 1) { stop(true); return; }
+      formatRef.current = (formatRef.current + 1) % FORMATS.length;
+      startAgain();
     }, FIRST_DATA_MS);
     for (const part of parts) {
       // One of them ending by itself does not end the answer.
@@ -509,6 +527,7 @@ const VideoInterview = () => {
     goFullscreen();
     if (info.interviewer) unlockVoice();
     setBusy(true);
+    setAgain(false);
     setError('');
     if (!micWorks(streamRef.current)) { // before the question is shown, so no time is lost
       try { await reopen(); } catch { /* checked below */ }
@@ -788,6 +807,9 @@ const VideoInterview = () => {
         {!recording ? T('Recording starts in', 'റെക്കോർഡിങ് തുടങ്ങാൻ') : live ? T('Recording. Speak now', 'റെക്കോർഡ് ചെയ്യുന്നു. സംസാരിക്കാം') : T('Starting the recorder…', 'റെക്കോർഡിങ് തുടങ്ങുന്നു…')}
         {(!recording || live) && <span>{clock(left)}</span>}
       </p>
+      {recording && again && (
+        <p role="status" className="bg-amber-300 text-black text-sm font-semibold text-center px-3 py-2">{T('Your microphone stopped for a moment. Please start your answer again from the beginning.', 'നിങ്ങളുടെ മൈക്ക് ഒരു നിമിഷം നിന്നുപോയി. ദയവായി ഉത്തരം ആദ്യം മുതൽ പറയുക.')}</p>
+      )}
       <div className="relative">
         {info.interviewer ? (
           <>
