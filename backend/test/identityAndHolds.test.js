@@ -111,6 +111,7 @@ supabase.getClient = () => ({
       u[p.p_bucket] = (u[p.p_bucket] || 0) + 1;
       return { data: u[p.p_bucket], error: null };
     }
+    if (fn === 'workflow_counts') return { data: db.workflow, error: null };
     if (fn === 'delete_job') {
       if (!db.jobs.some((j) => j.id === p.p_id)) return { data: null, error: null };
       const gone = db.candidates.filter((c) => c.job_id === p.p_id);
@@ -462,6 +463,7 @@ before(async () => {
   app.use('/applicants', require('../routes/applicantsRoutes'));
   app.use('/jobs', require('../routes/jobRoutes'));
   app.use('/chat-files', require('../routes/chatFileRoutes'));
+  app.use('/workflow', require('../routes/workflowRoutes'));
   app.use('/candidate-links', require('../routes/candidateLinkRoutes'));
   app.use('/public/reply', require('../routes/publicReplyRoutes'));
   app.use('/public', require('../routes/publicRoutes'));
@@ -1421,4 +1423,22 @@ test('links: cancelled, expired, unknown and deleted-person links show nothing',
   assert.equal(await code(), 404);
   assert.equal((await call('POST', url, { body: { accept: true, name: 'Test Person' } })).code, 404);
   assert.equal((await call('GET', `/public/reply/${'0'.repeat(48)}`)).code, 404);
+});
+
+// ======================= hiring steps =======================
+test('steps: signed-in staff only, and a hiring manager does not see people waiting to send a CV', async () => {
+  const job = randomUUID();
+  db.jobs = [{ id: job, title: 'Sales', status: 'Active' }];
+  db.workflow = [{ job_id: job, step: 'waiting', todo: 'ask_cv', people: '2' }, { job_id: job, step: 'cv', todo: 'invite', people: '3' }, { job_id: job, step: 'cv', todo: null, people: '1' }];
+  db.chat_files = [{ id: 'f', status: 'waiting' }];
+  db.candidate_steps = [{ id: 'p1', job_id: job, step: 'waiting', name: 'Test One', resume_score: null, interview_score: null }];
+  for (const url of ['/workflow', `/workflow/${job}`]) assert.equal((await call('GET', url)).code, 401);
+  const seen = async (as) => { const { jobs: [j], chatFiles } = (await call('GET', '/workflow', { as })).body.data; return [j.steps, j.todos, chatFiles]; };
+  assert.deepEqual(await seen('Recruiter'), [{ waiting: 2, cv: 4 }, { ask_cv: 2, invite: 3 }, 1]);
+  assert.deepEqual(await seen('Hiring Manager'), [{ cv: 4 }, { invite: 3 }, 0]);
+  assert.equal((await call('GET', `/workflow/${job}?step=waiting`, { as: 'Hiring Manager' })).code, 403);
+  assert.deepEqual((await call('GET', `/workflow/${job}?step=waiting`, { as: 'Recruiter' })).body.data.people.map((p) => p.name), ['Test One']);
+  assert.equal((await call('GET', '/workflow/nonsense', { as: 'Recruiter' })).code, 404);
+  fail = (fn) => fn === 'workflow_counts';
+  assert.equal((await call('GET', '/workflow', { as: 'Recruiter' })).code, 500); // never shown as zero
 });

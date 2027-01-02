@@ -37,7 +37,9 @@ import {
   ScrollText,
   BarChart3,
   Megaphone,
-  Video
+  Video,
+  PieChart,
+  ChevronDown
 } from 'lucide-react';
 
 const DashboardLayout = () => {
@@ -94,24 +96,48 @@ const DashboardLayout = () => {
     navigate('/login');
   };
 
-  const navItems = [
-    { name: 'Dashboard', path: '/', icon: LayoutDashboard, roles: ['Admin', 'Recruiter', 'Hiring Manager'] },
-    { name: 'Analytics', path: '/analytics', icon: BarChart3, roles: ['Admin', 'Recruiter', 'Hiring Manager'] },
-    { name: 'Job Openings', path: '/jobs', icon: Briefcase, roles: ['Admin', 'Recruiter', 'Hiring Manager'] },
-    { name: 'Upload & Analyze', path: '/upload', icon: UploadCloud, roles: ['Admin', 'Recruiter'] },
-    { name: 'Leads', path: '/leads', icon: Megaphone, roles: ['Admin', 'Recruiter'] },
-    { name: 'Candidates', path: '/candidates', icon: Users, roles: ['Admin', 'Recruiter', 'Hiring Manager'] },
-    { name: 'Video Interviews', path: '/interviews', icon: Video, roles: ['Admin', 'Recruiter', 'Hiring Manager'] },
-    { name: 'Recommendations', path: '/shortlist', icon: Sparkles, roles: ['Admin', 'Recruiter', 'Hiring Manager'] },
-    { name: 'Hiring Pipeline', path: '/pipeline', icon: Columns, roles: ['Admin', 'Recruiter', 'Hiring Manager'] },
-    { name: 'Compare Talents', path: '/compare', icon: ArrowLeftRight, roles: ['Admin', 'Recruiter', 'Hiring Manager'] },
-    { name: 'Registered Users', path: '/applicants', icon: UserCheck, roles: ['Admin', 'Recruiter'] },
-    { name: 'Notifications', path: '/notifications', icon: Bell, roles: ['Admin'] },
-    { name: 'Audit Log', path: '/audit', icon: ScrollText, roles: ['Admin'] },
-    { name: 'Settings', path: '/settings', icon: Settings, roles: ['Admin', 'Recruiter', 'Hiring Manager'] },
-  ];
-
-  const allowedNavItems = navItems.filter(item => item.roles.includes(user?.role));
+  const everyone = ['Admin', 'Recruiter', 'Hiring Manager'];
+  const staff = ['Admin', 'Recruiter'];
+  // The menu follows the order of hiring; everything used now and then is under More.
+  const allowed = (items) => items.filter((item) => item.roles.includes(user?.role));
+  const homeItem = { name: 'Home', path: '/', icon: LayoutDashboard };
+  const flowItems = allowed([
+    { name: 'Jobs', path: '/jobs', icon: Briefcase, roles: everyone },
+    { name: 'Waiting for CV', path: '/leads', icon: Megaphone, roles: staff },
+    { name: 'CV results', path: '/candidates', icon: Users, roles: everyone },
+    { name: 'Video interviews', path: '/interviews', icon: Video, roles: everyone },
+    { name: 'Final choice', path: '/pipeline', icon: Columns, roles: everyone },
+  ]);
+  const moreItems = allowed([
+    { name: 'Upload CVs', path: '/upload', icon: UploadCloud, roles: staff },
+    { name: 'Compare people', path: '/compare', icon: ArrowLeftRight, roles: everyone },
+    { name: 'AI suggestions', path: '/shortlist', icon: Sparkles, roles: everyone },
+    { name: 'Reports', path: '/analytics', icon: BarChart3, roles: everyone },
+    { name: 'Charts', path: '/overview', icon: PieChart, roles: everyone },
+    { name: 'Careers site accounts', path: '/applicants', icon: UserCheck, roles: staff },
+    { name: 'Send a notice', path: '/notifications', icon: Bell, roles: ['Admin'] },
+    { name: 'Activity history', path: '/audit', icon: ScrollText, roles: ['Admin'] },
+  ]);
+  const inMore = moreItems.some((item) => location.pathname.startsWith(item.path));
+  const [moreOpen, setMoreOpen] = useState(false);
+  const showMore = moreOpen || inMore;
+  const navLink = (item, number) => (
+    <NavLink
+      key={item.path}
+      to={item.path}
+      end={item.path === '/'}
+      className={({ isActive }) =>
+        `flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${isActive
+          ? 'bg-brand-500/10 text-brand-700 dark:text-brand-300'
+          : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-200'
+        }`
+      }
+      onClick={() => setSidebarOpen(false)}
+    >
+      {number ? <span aria-hidden="true" className="w-[18px] text-center text-xs font-bold tabular-nums shrink-0">{number}</span> : <item.icon size={18} className="shrink-0" />}
+      <span>{item.name}</span>
+    </NavLink>
+  );
 
   return (
     <div className="h-dvh flex overflow-hidden bg-slate-50 dark:bg-darkBg transition-colors duration-200">
@@ -131,12 +157,10 @@ const DashboardLayout = () => {
         {/* Sidebar Header */}
         <div className="flex items-center justify-between h-14 px-4 border-b border-slate-200 dark:border-darkBorder">
           <div className="flex items-center space-x-2.5">
-            <div className="flex items-center justify-center w-9 h-9 rounded-xl bg-gradient-to-tr from-brand-600 to-indigo-600 text-white shadow-md">
-              <span className="text-xl font-bold tracking-tight">Ω</span>
-            </div>
+            <img src="/brand-logo-512.png" alt="" className="w-9 h-9 rounded-lg" />
             <div>
-              <span className="text-lg font-bold tracking-tight text-slate-800 dark:text-slate-100">PARAKKAT</span>
-              <span className="text-xs font-semibold text-brand-500 block -mt-1 tracking-wider uppercase">RESUME ANALYSER</span>
+              <span className="text-lg font-bold tracking-tight text-slate-800 dark:text-slate-100">Parakkat</span>
+              <span className="text-xs font-medium text-slate-500 dark:text-slate-400 block -mt-1">Recruitment</span>
             </div>
           </div>
           <button className="lg:hidden text-slate-500 dark:text-slate-400" onClick={() => setSidebarOpen(false)}>
@@ -146,22 +170,16 @@ const DashboardLayout = () => {
 
         {/* Sidebar Navigation Links */}
         <nav className="flex-1 px-3 py-3 space-y-1 overflow-y-auto">
-          {allowedNavItems.map((item) => (
-            <NavLink
-              key={item.name}
-              to={item.path}
-              className={({ isActive }) =>
-                `flex items-center space-x-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-all duration-200 ${isActive
-                  ? 'bg-gradient-to-r from-brand-500/10 to-indigo-500/5 text-brand-600 dark:text-brand-400 border-l-2 border-brand-500 pl-2'
-                  : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-200'
-                }`
-              }
-              onClick={() => setSidebarOpen(false)}
-            >
-              <item.icon size={18} className="flex-shrink-0" />
-              <span>{item.name}</span>
-            </NavLink>
-          ))}
+          {navLink(homeItem)}
+          <p className="px-3 pt-4 pb-1 text-xs text-slate-500 dark:text-slate-400">Hiring steps</p>
+          {flowItems.map((item, i) => navLink(item, i + 1))}
+          <div className="pt-4">
+            <button type="button" aria-expanded={showMore} onClick={() => setMoreOpen(!showMore)} disabled={inMore} className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-sm font-medium text-slate-600 dark:text-slate-400 enabled:hover:bg-slate-100 dark:enabled:hover:bg-slate-800/60">
+              More <ChevronDown size={16} className={`transition-transform ${showMore ? 'rotate-180' : ''}`} />
+            </button>
+            {showMore && <div className="space-y-1 mt-1">{moreItems.map((item) => navLink(item))}</div>}
+          </div>
+          <div className="pt-1">{navLink({ name: 'Settings', path: '/settings', icon: Settings })}</div>
         </nav>
 
         

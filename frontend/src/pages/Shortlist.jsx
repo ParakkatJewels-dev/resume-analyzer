@@ -128,7 +128,7 @@ const Shortlist = () => {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h2 className="text-lg sm:text-xl font-extrabold text-slate-800 dark:text-slate-100 flex items-center gap-2">
-            <Sparkles size={18} className="text-brand-500" /> Recommended Candidates
+            <Sparkles size={18} className="text-brand-500" /> AI suggestions
             {semantic && (
               <span title="Scores blended with AI embedding similarity so semantically-related résumés surface even without exact keyword matches" className="inline-flex items-center gap-1 text-[9px] sm:text-[10px] font-bold px-2 py-0.5 rounded-full bg-gradient-to-r from-brand-500/15 to-indigo-500/15 text-brand-600 dark:text-brand-300 border border-brand-500/20">
                 <BrainCircuit size={11} /> Semantic AI

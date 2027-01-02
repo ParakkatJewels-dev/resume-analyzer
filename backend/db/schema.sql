@@ -770,6 +770,51 @@ alter table candidate_links enable row level security;
 revoke all on candidate_links from public, anon, authenticated;
 grant select, insert, update, delete on candidate_links to service_role;
 
+-- Where each person is in the hiring flow, and what staff need to do next (null =
+-- nothing; we are waiting for them or for the portal). The steps are worked out
+-- from what has happened, so there is nothing to keep in step by hand.
+create or replace view candidate_steps with (security_invoker = true) as
+  select s.*,
+         case s.step when 'cv' then s.resume_score when 'interview' then s.interview_score
+                     when 'final' then coalesce(s.interview_score, s.resume_score) end as rank_score,
+         case s.step
+           when 'waiting' then case when s.contact_hold is not null then 'check_contact'
+                                    when s.resume_requested_at is null then 'ask_cv' end
+           when 'cv' then case s.analysis_status when 'failed' then 'cv_failed' when 'rejected' then 'check_file'
+                               when 'completed' then case when s.misses_must_have then 'check_answers' else 'invite' end end
+           when 'interview' then case when s.link_request = 'pending' then 'approve_link'
+                                      else case s.interview_status when 'completed' then 'review'
+                                           when 'failed' then 'score_failed' when 'expired' then 'link_expired' end end
+           when 'final' then case when s.offer_accepted then 'mark_hired' end
+         end as todo
+  from (
+    select c.id, c.job_id, c.name, c.status, c.analysis_status, c.contact_hold, c.resume_requested_at, c.created_at,
+           nullif(c.ai_analysis->>'overallScore','')::numeric as resume_score,
+           c.screening_answers @> '[{"mustHave": true, "met": false}]' as misses_must_have,
+           v.id as interview_id, v.status as interview_status, v.score::numeric as interview_score,
+           v.integrity->>'level' as integrity_level, v.link_request,
+           exists (select 1 from candidate_links l where l.candidate_id = c.id and l.job_id = c.job_id
+                     and l.kind = 'offer' and l.status = 'accepted') as offer_accepted,
+           case when c.status = 'Rejected' or c.withdrawn_at is not null then 'closed'
+                when c.status = 'Hired' then 'hired'
+                when c.status in ('Interview','Technical Round','HR Round','Offer') then 'final'
+                when v.id is not null then 'interview'
+                when c.resume_url is null and c.source in ('Lead','Sheet') then 'waiting'
+                else 'cv' end as step
+    from candidates c
+    left join video_interviews v on v.candidate_id = c.id and v.job_id = c.job_id
+    where c.deleted_at is null
+  ) s;
+
+create or replace function workflow_counts() returns table (job_id uuid, step text, todo text, people bigint)
+language sql stable as $$
+  select s.job_id, s.step, s.todo, count(*) from candidate_steps s group by 1, 2, 3
+$$;
+revoke all on candidate_steps from public, anon, authenticated;
+revoke all on function workflow_counts() from public, anon, authenticated;
+grant select on candidate_steps to service_role;
+grant execute on function workflow_counts() to service_role;
+
 alter table sheet_lead_ledger       enable row level security;
 alter table video_interviews        enable row level security;
 alter table video_interview_answers enable row level security;

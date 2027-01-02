@@ -105,7 +105,7 @@ const Compare = () => {
             <ChevronLeft size={16} />
           </Link>
           <div>
-            <h2 className="text-xl font-extrabold text-slate-800 dark:text-slate-100">Talent Comparison Matrix</h2>
+            <h2 className="text-xl font-extrabold text-slate-800 dark:text-slate-100">Compare people</h2>
             <p className="text-xs text-slate-500">Pick at least two candidates to compare side by side.</p>
           </div>
         </div>
@@ -215,8 +215,8 @@ const Compare = () => {
           <ChevronLeft size={16} />
         </Link>
         <div>
-          <h2 className="text-xl font-extrabold text-slate-800 dark:text-slate-100">Talent Comparison Matrix</h2>
-          <p className="text-xs text-slate-500">Side-by-side comparison of candidate profiles and AI score diagnostics.</p>
+          <h2 className="text-xl font-extrabold text-slate-800 dark:text-slate-100">Compare people</h2>
+          <p className="text-xs text-slate-500">CV scores, interview scores and answers side by side.</p>
         </div>
         <button
           onClick={() => setSearchParams({})}

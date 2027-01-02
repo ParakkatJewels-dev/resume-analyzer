@@ -153,8 +153,8 @@ const Jobs = () => {
       {/* Title block */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h2 className="text-xl font-extrabold text-slate-800 dark:text-slate-100">Job Postings Board</h2>
-          <p className="text-xs text-slate-500">Manage openings and track associated talent pipelines.</p>
+          <h2 className="text-xl font-extrabold text-slate-800 dark:text-slate-100">Jobs</h2>
+          <p className="text-xs text-slate-500">Open a job to see everyone in it, step by step.</p>
         </div>
         {canCreateJob && (
           <Link
@@ -349,7 +349,7 @@ const Jobs = () => {
                 </div>
 
                 <h3 className="text-base font-bold text-slate-800 dark:text-slate-100 mt-1 line-clamp-1">
-                  {job.title}
+                  <Link to={`/jobs/${job._id}`} className="hover:text-brand-600 dark:hover:text-brand-400">{job.title}</Link>
                 </h3>
                 
                 {/* Stats indicators */}
@@ -393,9 +393,9 @@ const Jobs = () => {
               <div className="flex items-center justify-between mt-6 pt-4 border-t border-slate-100 dark:border-darkBorder">
                 <div className="flex items-center space-x-1.5 text-xs text-slate-500 font-medium">
                   <Users size={14} className="text-slate-400" />
-                  <span>
-                    <strong className="text-slate-800 dark:text-slate-200">{job.candidateCount}</strong> Applicants
-                  </span>
+                  <Link to={`/jobs/${job._id}`} className="hover:text-brand-600 dark:hover:text-brand-400">
+                    <strong className="text-slate-800 dark:text-slate-200">{job.candidateCount}</strong> {job.candidateCount === 1 ? 'person' : 'people'}, see the steps
+                  </Link>
                 </div>
                 
                 <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${

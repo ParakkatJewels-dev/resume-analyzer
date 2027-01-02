@@ -20,6 +20,8 @@ import PortalDashboard from './pages/portal/PortalDashboard';
 import PortalApplicationDetail from './pages/portal/PortalApplicationDetail';
 import PortalProfile from './pages/portal/PortalProfile';
 import Dashboard from './pages/Dashboard';
+import Home from './pages/Home';
+import JobFlow from './pages/JobFlow';
 import Analytics from './pages/Analytics';
 import Jobs from './pages/Jobs';
 import JobForm from './pages/JobForm';
@@ -116,10 +118,12 @@ function App() {
                 </ProtectedRoute>
               }
             >
-              <Route index element={<Dashboard />} />
+              <Route index element={<Home />} />
+              <Route path="overview" element={<Dashboard />} />
               <Route path="analytics" element={<Analytics />} />
               <Route path="jobs" element={<Jobs />} />
               <Route path="jobs/new" element={<JobForm />} />
+              <Route path="jobs/:id" element={<JobFlow />} />
               <Route path="jobs/:id/edit" element={<JobForm />} />
               <Route path="jobs/:id/poster" element={<JobPoster />} />
               <Route path="upload" element={<Upload />} />

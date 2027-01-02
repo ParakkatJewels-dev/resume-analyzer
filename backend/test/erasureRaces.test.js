@@ -305,7 +305,7 @@ test('same form sent twice at once: the database keeps one', opts, async () => {
 });
 
 // ---- who may call the new database functions ----
-const FUNCTIONS = ['resume_file_name(text)', 'lock_resume_files()', 'refuse_retired_resume_file()', 'release_resume_file(text,boolean)', 'contact_matches(text[],text[])', 'delete_portal_account(uuid,boolean)', 'delete_job(uuid)', 'take_daily_slot(text,integer)', 'attach_chat_file(uuid,uuid)'];
+const FUNCTIONS = ['resume_file_name(text)', 'lock_resume_files()', 'refuse_retired_resume_file()', 'release_resume_file(text,boolean)', 'contact_matches(text[],text[])', 'delete_portal_account(uuid,boolean)', 'delete_job(uuid)', 'take_daily_slot(text,integer)', 'attach_chat_file(uuid,uuid)', 'workflow_counts()'];
 // Runs `work` as a role, then undoes everything it did.
 const as = async (role, setup, work) => {
   await other.query('begin');
@@ -331,7 +331,7 @@ const seed = async () => {
 test('access: only the server role may call them, and none runs with its owner\'s rights', opts, async () => {
   const { rows } = await app.query(`select f, r, has_function_privilege(r, f::regprocedure, 'execute') ok
     from unnest($1::text[]) f, unnest(array['anon', 'authenticated', 'stranger', 'service_role']) r`, [FUNCTIONS]);
-  assert.equal(rows.length, 36);
+  assert.equal(rows.length, 40);
   for (const x of rows) assert.equal(x.ok, x.r === 'service_role', `${x.r} ${x.f}`);
   const { rows: owners } = await app.query('select count(*)::int n from pg_proc where oid = any($1::regprocedure[]) and prosecdef', [FUNCTIONS]);
   assert.equal(owners[0].n, 0);
@@ -343,7 +343,8 @@ test('access: untrusted roles are refused, and nothing changes', opts, async () 
     for (const [fn, sql] of Object.entries(CALLS)) {
       await assert.rejects(as(role, null, (c) => c.query(sql, sql.includes('$1') ? [id] : [])), new RegExp(`permission denied for function ${fn}`));
     }
-    for (const table of ['candidates', 'applicants', 'retired_resume_files', 'daily_usage', 'chat_files', 'candidate_links']) {
+    for (const table of ['candidates', 'applicants', 'retired_resume_files', 'daily_usage', 'chat_files', 'candidate_links', 'candidate_steps']) {
+      if (table === 'candidate_steps') { await assert.rejects(as(role, null, (c) => c.query('select * from candidate_steps')), /permission denied/); continue; }
       await assert.rejects(as(role, null, (c) => c.query(`select * from ${table}`)), new RegExp(`permission denied for table ${table}`));
       await assert.rejects(as(role, null, (c) => c.query(`delete from ${table}`)), new RegExp(`permission denied for table ${table}`));
     }
@@ -379,6 +380,33 @@ test('access: the server role can do everything the app needs', opts, async () =
     await c.query("delete from daily_usage where day < '2020-01-01'");
     assert.ok((await c.query(CALLS.delete_job, [job])).rows[0].r.candidates >= 1); // undone by as()
   });
+});
+
+test('hiring steps: each person is at one step, with the right next action', opts, async () => {
+  const j = (await app.query("insert into jobs(title, department, description, experience, location) values ('Steps', 'T', 'T', 'T', 'T') returning id")).rows[0].id;
+  const person = async (name, row = {}, interview, offer) => {
+    const r = { job_id: j, name, email: '', source: 'Sheet', ...row };
+    const keys = Object.keys(r);
+    const { id } = (await app.query(`insert into candidates(${keys}) values (${keys.map((_, i) => `$${i + 1}`)}) returning id`, Object.values(r))).rows[0];
+    if (interview) await app.query('insert into video_interviews(candidate_id, job_id, status, score, link_request) values ($1, $2, $3, $4, $5)', [id, j, interview[0], interview[1] ?? null, interview[2] || '']);
+    if (offer) await app.query("insert into candidate_links(candidate_id, job_id, kind, token, status, expires_at) values ($1, $2, 'offer', $3, $4, now())", [id, j, randomUUID(), offer]);
+  };
+  const cv = () => ({ resume_url: file(), analysis_status: 'completed', ai_analysis: '{"overallScore": 70}' });
+  await person('not asked'); await person('asked', { resume_requested_at: new Date() }); await person('held', { contact_hold: 'shared_phone' });
+  await person('reading', { ...cv(), analysis_status: 'pending' }); await person('bad file', { ...cv(), analysis_status: 'rejected' }); await person('scored', cv());
+  await person('typed in', { source: 'Manual' });
+  await person('mismatch', { ...cv(), screening_answers: '[{"question":"Q","answer":"No","mustHave":true,"met":false}]' });
+  await person('invited', cv(), ['invited']); await person('done', cv(), ['completed', 51]); await person('wants link', cv(), ['expired', null, 'pending']);
+  await person('final', { ...cv(), status: 'HR Round' }, ['completed', 80]); await person('accepted', { ...cv(), status: 'Offer' }, ['completed', 80], 'accepted'); await person('declined', { ...cv(), status: 'Offer' }, null, 'declined');
+  await person('hired', { ...cv(), status: 'Hired' }, ['completed', 80]); await person('no', { ...cv(), status: 'Rejected' }); await person('left', { ...cv(), withdrawn_at: new Date() }); await person('deleted', { deleted_at: new Date() });
+  const { rows } = await app.query('select name, step, todo from candidate_steps where job_id = $1 order by created_at', [j]);
+  assert.deepEqual(rows.map((r) => `${r.name}: ${r.step} ${r.todo || '-'}`), [
+    'not asked: waiting ask_cv', 'asked: waiting -', 'held: waiting check_contact', 'reading: cv -', 'bad file: cv check_file', 'scored: cv invite', 'typed in: cv invite', 'mismatch: cv check_answers',
+    'invited: interview -', 'done: interview review', 'wants link: interview approve_link', 'final: final -', 'accepted: final mark_hired', 'declined: final -', 'hired: hired -', 'no: closed -', 'left: closed -']);
+  const total = async (c) => (await c.query('select sum(people)::int n from workflow_counts() where job_id = $1', [j])).rows[0].n;
+  assert.equal(await total(app), 17);
+  assert.equal(await as('service_role', null, total), 17);
+  await app.query('delete from jobs where id = $1', [j]);
 });
 
 test('meeting time: two people choosing the same time at once, only one gets it', opts, async () => {

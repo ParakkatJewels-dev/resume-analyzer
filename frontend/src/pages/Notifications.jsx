@@ -145,7 +145,7 @@ const Notifications = () => {
         <div className="relative z-10 space-y-1">
           <div className="flex items-center space-x-2">
             <div className="p-1 bg-white/10 rounded-lg"><Bell size={18} className="text-white" /></div>
-            <h2 className="text-base sm:text-lg font-extrabold tracking-tight text-white">Notifications</h2>
+            <h2 className="text-base sm:text-lg font-extrabold tracking-tight text-white">Send a notice</h2>
           </div>
           <p className="text-[10px] sm:text-xs text-brand-100 max-w-xl">Broadcast announcements to all platform users, selected roles, or individual accounts.</p>
         </div>

@@ -140,7 +140,7 @@ const Leads = () => {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h2 className="text-xl font-extrabold text-slate-800 dark:text-slate-100 flex items-center gap-2">
-            <Megaphone size={20} className="text-brand-500" /> Leads
+            <Megaphone size={20} className="text-brand-500" /> Waiting for CV
           </h2>
           <p className="text-xs text-slate-500">Everything the automation brings in — Meta Ad leads and imported sheets — with their résumé status.</p>
         </div>

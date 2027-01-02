@@ -17,7 +17,7 @@ const Pipeline = () => {
 
   const [jobs, setJobs] = useState([]);
   const [selectedJobId, setSelectedJobId] = useState('');
-  const [activeStage, setActiveStage] = useState('Applied');
+  const [activeStage, setActiveStage] = useState('HR Round');
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [page, setPage] = useState(1);
@@ -139,9 +139,9 @@ const Pipeline = () => {
       {/* Title & Select Job */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 shrink-0">
         <div>
-          <h2 className="text-sm sm:text-base md:text-xl font-extrabold text-slate-800 dark:text-slate-100">Hiring Pipeline Board</h2>
+          <h2 className="text-sm sm:text-base md:text-xl font-extrabold text-slate-800 dark:text-slate-100">Final choice</h2>
           <p className="text-[9px] sm:text-[10px] md:text-xs text-slate-500">
-            Select pipeline stages to manage candidate progression steps.
+            Choose a job, then move people through the last rounds to hired.
           </p>
         </div>
 

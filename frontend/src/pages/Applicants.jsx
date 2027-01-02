@@ -27,7 +27,7 @@ const Applicants = () => {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h2 className="text-base sm:text-lg md:text-xl font-extrabold text-slate-800 dark:text-slate-100 flex items-center">
-            <Users size={18} className="mr-2 text-brand-500" /> Career Portal Users
+            <Users size={18} className="mr-2 text-brand-500" /> Careers site accounts
           </h2>
           <p className="text-[10px] sm:text-xs text-slate-500">People who registered an account on the public careers portal.</p>
         </div>

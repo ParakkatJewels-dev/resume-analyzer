@@ -73,7 +73,7 @@ const Analytics = () => {
         <div className="absolute top-0 right-0 w-64 h-64 bg-brand-500/10 rounded-full blur-2xl -mr-10 -mt-10" />
         <div className="relative z-10 space-y-1.5">
           <h2 className="text-xl font-extrabold tracking-tight flex items-center gap-2">
-            <TrendingDown size={20} className="rotate-180" /> Recruiting Analytics
+            <TrendingDown size={20} className="rotate-180" /> Reports
           </h2>
           <p className="text-xs text-slate-300 max-w-xl">
             Conversion funnel, sourcing quality, AI screening spread, and per-role performance — computed live from your pipeline.

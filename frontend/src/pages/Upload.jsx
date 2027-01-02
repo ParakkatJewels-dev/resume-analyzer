@@ -208,7 +208,7 @@ const Upload = () => {
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h2 className="text-xl font-extrabold text-slate-800 dark:text-slate-100">Upload &amp; Analyze Resumes</h2>
+          <h2 className="text-xl font-extrabold text-slate-800 dark:text-slate-100">Upload CVs</h2>
           <p className="text-xs text-slate-500">Upload individual files or an entire folder — each resume is parsed and scored against the chosen job.</p>
         </div>
         <Link
