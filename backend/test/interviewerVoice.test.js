@@ -99,3 +99,64 @@ test('staff hear a sample, and are told plainly when there is none', async () =>
   assert.equal(code, 502);
   assert.doesNotMatch(out.message, /secret detail/);
 });
+
+const CandidateRepo = require('../models/candidateRepo');
+const prepare = async (interview, index, body = {}) => {
+  let sent; let code = 200;
+  await controller.prepareQuestion({ interview, params: { index: String(index) }, body: { sessionId: SESSION, ...body } }, { status(c) { code = c; return this; }, json(b) { sent = b; } });
+  return { code, sent };
+};
+const open = (voice, key) => {
+  const body = Buffer.from(voice.locked, 'base64');
+  const d = crypto.createDecipheriv('aes-256-gcm', Buffer.from(key, 'base64'), body.subarray(0, 12));
+  d.setAuthTag(body.subarray(-16));
+  return Buffer.concat([d.update(body.subarray(12, -16)), d.final()]).toString('base64');
+};
+const withSecret = (fn) => async () => {
+  const before = process.env.JWT_SECRET;
+  process.env.JWT_SECRET = crypto.randomBytes(32).toString('hex');
+  try { await fn(); } finally { if (before === undefined) delete process.env.JWT_SECRET; else process.env.JWT_SECRET = before; }
+};
+
+test('a voice made ahead is locked, and opens only when its question starts', withSecret(async () => {
+  mock.method(CandidateRepo, 'takeDailySlot', async () => 1);
+  const { sent } = await prepare(row(), 0);
+  const { voice } = sent.data;
+  assert.doesNotMatch(JSON.stringify(sent), /First|key/i);
+  assert.ok(!voice.locked.includes(WAV.data));
+  const { data } = await start(row(), { voiceTag: voice.tag });
+  assert.equal(data.voice, null);
+  assert.equal(open(voice, data.voiceKey), WAV.data);
+  assert.equal(post.mock.callCount(), 1); // not made twice
+}));
+
+test('a swapped question does not open the old recording, and a forged tag gets no key', withSecret(async () => {
+  mock.method(CandidateRepo, 'takeDailySlot', async () => 1);
+  const { voice } = (await prepare(row(), 0)).sent.data;
+  const swapped = await start({ ...row(), questions: ['Other?', 'Second?', 'Third?'] }, { voiceTag: voice.tag });
+  assert.equal(swapped.data.voiceKey, null);
+  assert.ok(swapped.data.voice);
+  assert.throws(() => open(voice, Voice.keyOf({ id: 'i2' }, Voice.questionLine(row(), 0, 'en'))));
+  for (const voiceTag of ['x', 7, null, { a: 1 }]) assert.equal((await start(row(), { voiceTag })).data.voiceKey, null);
+}));
+
+test('making voices ahead is limited, and never goes past the next question', withSecret(async () => {
+  let taken = 0;
+  mock.method(CandidateRepo, 'takeDailySlot', async () => { taken += 1; return taken; });
+  for (const index of [-1, 2, 3, 'x']) assert.equal((await prepare(row(), index)).code, 409);
+  assert.equal((await prepare(row(), 0, { sessionId: 'someone-else-000000' })).code >= 400, true);
+  for (let i = 0; i < 7; i++) await prepare(row(), 1);
+  assert.equal(post.mock.callCount(), 4);
+  CandidateRepo.takeDailySlot.mock.mockImplementation(async () => { throw new Error('count unavailable'); });
+  assert.equal((await prepare(row(), 1)).sent.data.voice, null);
+  assert.equal(post.mock.callCount(), 4);
+}));
+
+test('the follow-up is not prepared early, and after a failure nothing is tried again', withSecret(async () => {
+  mock.method(CandidateRepo, 'takeDailySlot', async () => 1);
+  assert.equal((await prepare(row({ followUpIndex: 1 }), 1)).sent.data.voice, null);
+  assert.equal(post.mock.callCount(), 0);
+  const { data } = await start(row(), { voiceTag: 'none' });
+  assert.deepEqual([data.voice, data.voiceKey, data.question], [null, null, 'First?']);
+  assert.equal(post.mock.callCount(), 0);
+}));

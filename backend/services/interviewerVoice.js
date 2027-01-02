@@ -1,6 +1,8 @@
 // The AI interviewer's voice, made by Gemini text-to-speech in English or Malayalam.
 // The audio is sent straight to the page and never stored. The question is always
 // on screen too, so when no voice can be made the interview carries on without it.
+const crypto = require('crypto');
+const { signingSecret } = require('../utils/signingSecret');
 const AIService = require('./aiService');
 const AiBudget = require('./aiBudget');
 
@@ -50,4 +52,18 @@ function questionLine(row, index, language) {
   return `${lead} ${text}`;
 }
 
-module.exports = { speak, questionLine, sample: (settings, language) => speak(settings, SAMPLES[language] || SAMPLES.en) };
+// The voice is made ahead, while the applicant is still busy with something else,
+// and sent locked: nobody can hear a question before its time starts. The key
+// belongs to one interview and one exact sentence, so after a question is swapped
+// the old recording no longer opens. `tag` says which sentence a recording is for.
+const derive = (use, row, line) => crypto.createHmac('sha256', signingSecret()).update(JSON.stringify([use, row.id, line])).digest();
+const tagOf = (row, line) => derive('interview-voice-tag', row, line).toString('hex').slice(0, 32);
+const keyOf = (row, line) => derive('interview-voice-key', row, line).toString('base64');
+function lock(row, line, voice) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', derive('interview-voice-key', row, line), iv);
+  const body = Buffer.concat([iv, cipher.update(Buffer.from(voice.data, 'base64')), cipher.final(), cipher.getAuthTag()]);
+  return { mime: voice.mime, tag: tagOf(row, line), locked: body.toString('base64') };
+}
+
+module.exports = { lock, tagOf, keyOf, speak, questionLine, sample: (settings, language) => speak(settings, SAMPLES[language] || SAMPLES.en) };

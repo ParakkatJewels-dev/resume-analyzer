@@ -134,26 +134,57 @@ exports.requestLink = handler(async (req, res) => {
 
 // The question read aloud, made only the first time it is shown, so repeating the
 // request costs nothing. Null whenever there is no voice: the text is enough.
-const voiceFor = async (row, index, language) => {
+const voiceFor = async (row, index, line) => {
   if (row.config.interviewer !== true || !row.config.prepSeconds || await Repo.findAnswer(row.id, index)) return null;
   try {
-    return await Voice.speak(await SettingsRepo.get(), Voice.questionLine(row, index, language));
+    return await Voice.speak(await SettingsRepo.get(), line);
   } catch (err) {
     console.error('[interview] no voice for a question:', err.message);
     return null;
   }
 };
 
-// POST /api/public/interview/:token/questions/:index/start   { language }
+const spokenLine = (row, index, language) => Voice.questionLine(row, index, language === 'ml' && row.config.translations?.[index] ? 'ml' : 'en');
+
+// POST /api/public/interview/:token/questions/:index/prepare   { language }
+// Makes the voice for this question or the next one ahead of time, so there is no
+// wait later. It is locked until the question is started, and no text is sent.
+const VOICES_PER_QUESTION = 4; // a reload of this call costs money, so it is limited
+exports.prepareQuestion = handler(async (req, res) => {
+  requireActive(req);
+  const index = Number(req.params.index);
+  const { current_question: current, questions } = req.interview;
+  if (!Number.isInteger(index) || index < current || index > current + 1 || index >= questions.length) throw httpError(409, 'This question is not available.');
+  const none = () => ok(res, { voice: null });
+  const { config } = req.interview;
+  if (config.interviewer !== true || !config.prepSeconds || await Repo.findAnswer(req.interview.id, index)) return none();
+  // The follow-up depends on the answers, so it is not known one question ahead.
+  if (index === config.followUpIndex && index !== current) return none();
+  try {
+    if (await CandidateRepo.takeDailySlot(`voice:${req.interview.id}:${index}`, VOICES_PER_QUESTION) > VOICES_PER_QUESTION) return none();
+    const row = await Interviews.prepareFollowUp(req.interview);
+    const line = spokenLine(row, index, req.body.language);
+    return ok(res, { voice: Voice.lock(row, line, await Voice.speak(await SettingsRepo.get(), line)) });
+  } catch (err) {
+    console.error('[interview] no voice made ahead:', err.message);
+    return none();
+  }
+});
+
+// POST /api/public/interview/:token/questions/:index/start   { language, voiceTag }
+// `voiceTag`: the recording the page already holds, or "none" when making one failed.
 exports.startQuestion = handler(async (req, res) => {
   requireActive(req);
   const index = questionIndex(req);
   // The follow-up is written before the clock starts, so the wait costs no time.
   const row = await Interviews.prepareFollowUp(req.interview);
   const translation = row.config.translations?.[index] || '';
-  const voice = await voiceFor(row, index, req.body.language === 'ml' && translation ? 'ml' : 'en');
+  const line = spokenLine(row, index, req.body.language);
+  const { voiceTag } = req.body;
+  const held = row.config.interviewer === true && typeof voiceTag === 'string' && voiceTag.length === 32 && voiceTag === Voice.tagOf(row, line);
+  const voice = held || voiceTag === 'none' ? null : await voiceFor(row, index, line);
   const answer = await Repo.startAnswer(row.id, index);
-  ok(res, { question: row.questions[index], translation, voice, elapsedMs: Math.max(0, Date.now() - new Date(answer.started_at)), answerSeconds: secondsFor(row, index) });
+  ok(res, { question: row.questions[index], translation, voice, voiceKey: held ? Voice.keyOf(row, line) : null, elapsedMs: Math.max(0, Date.now() - new Date(answer.started_at)), answerSeconds: secondsFor(row, index) });
 });
 
 // POST /api/public/interview/:token/questions/:index/replace   { seen }

@@ -6,8 +6,8 @@ import {
 import api from '../services/api';
 import usePageTitle from '../hooks/usePageTitle';
 import { Proctor } from '../utils/proctor';
-import Interviewer from '../components/Interviewer';
-import { playVoice, stopVoice, unlockVoice } from '../utils/interviewerVoice';
+import Interviewer, { loadInterviewer } from '../components/Interviewer';
+import { playVoice, stopVoice, unlockRecording, unlockVoice } from '../utils/interviewerVoice';
 
 // Candidate-facing video interview. The signed link (sent by WhatsApp or email)
 // is the credential. Questions are revealed one at a time by the server, which
@@ -98,6 +98,10 @@ const VideoInterview = () => {
   const formatRef = useRef(0); // which video format to try first
   const replacedRef = useRef(0); // questions swapped after an interruption, as this page knows
   const hearingRef = useRef({ tick: 0, lostAt: null }); // when the microphone was last known to work
+  const heldRef = useRef(''); // the last good picture of the camera, shown while it restarts
+  const phaseRef = useRef(phase);
+  const reopeningRef = useRef(null); // the camera being opened again, if it is
+  const preparedRef = useRef(new Map()); // voices made ahead, by question and wording
   const answerRef = useRef(null); // { blob, type, durationMs } kept until it is saved
 
   const load = useCallback(async () => {
@@ -141,25 +145,34 @@ const VideoInterview = () => {
     if (proctorRef.current) proctorRef.current.video = el;
   }, []);
 
+  const closeStream = useCallback(() => {
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
+    if (videoRef.current) videoRef.current.srcObject = null; // shows the held picture instead of black
+  }, []);
+
   // ------------------------------------------------------------ camera check
   // The camera or microphone went away: save what we have, then check both again.
   const deviceLost = useCallback((type) => {
     proctorRef.current?.add(type, 0);
-    streamRef.current?.getTracks().forEach((t) => t.stop());
-    streamRef.current = null;
+    closeStream();
     setCamera('off');
     setHeard(false);
     setWaited(false);
     if (recordingRef.current) recordingRef.current.stop(true);
     else setPhase((p) => (p === 'ready' ? 'check' : p));
-  }, []);
+  }, [closeStream]);
 
   const takeStream = useCallback((stream) => {
     streamRef.current?.getTracks().forEach((t) => t.stop()); // does not fire `ended`
     streamRef.current = stream;
     for (const track of stream.getTracks()) {
       track.addEventListener('ended', () => {
-        if (streamRef.current === stream) deviceLost(track.kind === 'audio' ? 'mic_lost' : 'camera_lost');
+        if (streamRef.current !== stream) return;
+        // Some phones close the microphone while the interviewer speaks. Nothing is
+        // being recorded yet, so it is simply opened again (see below).
+        if (phaseRef.current === 'prep' && !recordingRef.current) closeStream();
+        else deviceLost(track.kind === 'audio' ? 'mic_lost' : 'camera_lost');
       });
     }
     // A phone call mutes the microphone, and may freeze the page until it is over.
@@ -171,15 +184,31 @@ const VideoInterview = () => {
       else hearingRef.current.lostAt = null;
     });
     attachVideo(videoRef.current);
-  }, [attachVideo, deviceLost]);
+  }, [attachVideo, closeStream, deviceLost]);
 
   // Close the old camera and microphone before opening new ones. Opened the other
   // way round, some phones cut off the new microphone together with the old one.
-  const reopen = useCallback(async () => {
-    streamRef.current?.getTracks().forEach((t) => t.stop());
-    streamRef.current = null;
-    takeStream(await openCamera());
-  }, [takeStream]);
+  const reopen = useCallback(() => {
+    reopeningRef.current ??= (async () => {
+      try {
+        closeStream();
+        takeStream(await openCamera());
+      } finally { reopeningRef.current = null; }
+    })();
+    return reopeningRef.current;
+  }, [closeStream, takeStream]);
+
+  // A microphone lost while the question is read comes back before the recording
+  // starts. Not while the interviewer speaks: opening it could cut her off.
+  useEffect(() => {
+    if (phase !== 'prep' || speaking) return undefined;
+    let silent = 0;
+    const timer = setInterval(() => {
+      silent = micWorks(streamRef.current) ? 0 : silent + 1;
+      if (silent === 2) reopen().catch(() => {}); // tried once more when the recording starts
+    }, 250);
+    return () => clearInterval(timer);
+  }, [phase, speaking, reopen]);
 
   const startCamera = useCallback(async () => {
     setError('');
@@ -340,7 +369,7 @@ const VideoInterview = () => {
     };
     // Storage knows only the two containers; sound alone uses the same ones.
     part.type = () => ((recorder.mimeType || type || '').includes('mp4') ? 'video/mp4' : 'video/webm');
-    recorder.start(1000);
+    recorder.start(500);
     return part;
   };
 
@@ -449,10 +478,30 @@ const VideoInterview = () => {
   const recordRef = useRef(record);
   const beginRef = useRef(beginRecording);
   const replaceRef = useRef(replace);
-  useEffect(() => { saveRef.current = save; replaceRef.current = replace; recordRef.current = record; beginRef.current = beginRecording; });
+  useEffect(() => { phaseRef.current = phase; saveRef.current = save; replaceRef.current = replace; recordRef.current = record; beginRef.current = beginRecording; });
 
   const timing = useRef({ prepEnds: 0, ends: 0 });
   const limitRef = useRef(0); // time allowed for this answer
+  // The voice for a question, made before it is needed. It stays locked until the
+  // question is started. Resolves to null while there is nothing to have.
+  const prepare = (i) => {
+    const key = `${i} ${language} ${replacedRef.current}`;
+    const known = preparedRef.current;
+    if (!known.has(key)) {
+      known.set(key, send(`/questions/${i}/prepare`, { language }).then(({ data }) => data.data.voice || (i === index ? 'none' : null), () => null)
+        .then((made) => { if (!made) known.delete(key); return made; }));
+    }
+    return known.get(key);
+  };
+  const prepareRef = useRef(prepare);
+  useEffect(() => { prepareRef.current = prepare; });
+  useEffect(() => {
+    if (!info?.interviewer || !info.prepSeconds) return;
+    if (phase === 'check' || phase === 'ready') loadInterviewer();
+    if (phase === 'ready') prepareRef.current(index);
+    if (phase === 'recording' && index + 1 < info.questionCount) prepareRef.current(index + 1);
+  }, [phase, index, info]);
+
   const showQuestion = async () => {
     goFullscreen();
     if (info.interviewer) unlockVoice();
@@ -468,19 +517,21 @@ const VideoInterview = () => {
       }
     }
     try {
-      const { data } = await send(`/questions/${index}/start`, { language });
+      const made = info.interviewer && info.prepSeconds ? await prepare(index) : null;
+      const { data } = await send(`/questions/${index}/start`, { language, voiceTag: made?.tag || made });
       const began = performance.now() - data.data.elapsedMs;
+      const spoken = data.data.voiceKey && made?.locked ? await unlockRecording(made, data.data.voiceKey) : data.data.voice;
       const prepEnds = began + info.prepSeconds * 1000;
       timing.current = { prepEnds, ends: prepEnds + data.data.answerSeconds * 1000 };
       limitRef.current = data.data.answerSeconds * 1000;
       const shown = language === 'ml' && data.data.translation ? data.data.translation : data.data.question;
       setQuestion(shown);
-      setVoice(data.data.voice || null);
+      setVoice(spoken || null);
       proctorRef.current?.watch(index);
       if (timing.current.ends - performance.now() < MIN_ANSWER_MS) { await save(); return; }
       setLeft(prepEnds - performance.now());
       setPhase('prep');
-      if (data.data.voice) playVoice(data.data.voice, setSpeaking);
+      if (spoken) playVoice(spoken, setSpeaking);
     } catch (err) {
       if (err.response?.status === 410) load();
       else setError(messageOf(err, 'Could not load the question. Check your connection and try again.'));
@@ -622,7 +673,7 @@ const VideoInterview = () => {
           {index > 0 && <p className="text-sm mt-2">You will continue from question {index + 1} of {info.questionCount}.</p>}
           {camera === 'on' ? (
             <>
-              <Preview attach={attachVideo} className="mt-5 aspect-[4/3]" />
+              <Preview attach={attachVideo} held={heldRef} className="mt-5 aspect-[4/3]" />
               <ul className="mt-4 space-y-2 text-sm" aria-live="polite">
                 <CheckRow ok={faceOk}>
                   {{
@@ -726,9 +777,9 @@ const VideoInterview = () => {
           <>
             <Interviewer speaking={speaking} listening={recording && live} />
             {/* Small, as in a video call: people can see they are in the picture without watching themselves. */}
-            <div className="absolute right-3 bottom-3 w-[27%] max-w-36 border-2 border-white shadow-lg overflow-hidden"><Preview attach={attachVideo} className="aspect-[3/4] sm:aspect-[4/3]" /></div>
+            <div className="absolute right-3 bottom-3 w-[27%] max-w-36 border-2 border-white shadow-lg overflow-hidden"><Preview attach={attachVideo} held={heldRef} className="aspect-[3/4] sm:aspect-[4/3]" /></div>
           </>
-        ) : <Preview attach={attachVideo} className="aspect-[4/3] sm:aspect-video" />}
+        ) : <Preview attach={attachVideo} held={heldRef} className="aspect-[4/3] sm:aspect-video" />}
         {warning && (
           <p role="status" className="absolute inset-x-0 top-0 bg-amber-300 text-black text-sm font-semibold text-center py-2">{warning}</p>
         )}
@@ -834,8 +885,49 @@ const CheckRow = ({ ok, children }) => (
 const Step = ({ index, count }) => <p className="text-sm font-semibold text-[#8a6d3f] dark:text-[#c5a880]">Question {index + 1} of {count}</p>;
 const ErrorText = ({ children }) => (children ? <p role="alert" className="text-sm text-rose-700 dark:text-rose-400 mt-4 leading-relaxed">{children}</p> : null);
 // Mirrored for the candidate, as in a mirror; the recording itself is not.
-const Preview = ({ attach, className }) => (
-  <video ref={attach} muted playsInline autoPlay className={`w-full object-cover bg-black -scale-x-100 ${className}`} aria-label="Your camera" />
-);
+// A camera that starts or restarts is black for a moment, which looks like a fault:
+// until its first picture arrives, the last good one (`held`) is shown.
+const Preview = ({ attach, held, className }) => {
+  const [running, setRunning] = useState(false);
+  const videoRef = useRef(null);
+  const [cover, setCover] = useState(held.current);
+  const take = useCallback((el) => { videoRef.current = el; attach(el); }, [attach]);
+  useEffect(() => {
+    if (!running) return undefined;
+    const canvas = document.createElement('canvas');
+    const keep = () => {
+      const video = videoRef.current;
+      const track = video?.srcObject?.getVideoTracks()[0];
+      if (!video?.videoWidth || track?.readyState !== 'live' || track.muted) return;
+      canvas.width = 240;
+      canvas.height = Math.round((240 * video.videoHeight) / video.videoWidth);
+      canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+      held.current = canvas.toDataURL('image/jpeg', 0.6);
+    };
+    keep();
+    const timer = setInterval(keep, 1000);
+    return () => clearInterval(timer);
+  }, [running, held]);
+  // The first pictures of a camera are dark too, so wait for a few.
+  useEffect(() => {
+    if (running) return undefined;
+    const timer = setInterval(() => {
+      const video = videoRef.current;
+      if (video?.srcObject && video.readyState >= 2 && video.currentTime > 0.3) setRunning(true);
+    }, 100);
+    return () => clearInterval(timer);
+  }, [running]);
+  return (
+    <div className={`relative overflow-hidden bg-[#2a231c] ${className}`}>
+      <video ref={take} muted playsInline autoPlay onEmptied={() => { setCover(held.current); setRunning(false); }} className="absolute inset-0 h-full w-full object-cover -scale-x-100" aria-label="Your camera" />
+      {!running && (
+        <div className="absolute inset-0 bg-[#2a231c] flex items-center justify-center">
+          {cover && <img src={cover} alt="" className="absolute inset-0 h-full w-full object-cover -scale-x-100" />}
+          <Loader2 size={20} className="relative animate-spin text-white drop-shadow" aria-label="Starting your camera" />
+        </div>
+      )}
+    </div>
+  );
+};
 
 export default VideoInterview;
