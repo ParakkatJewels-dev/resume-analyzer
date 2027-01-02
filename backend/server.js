@@ -111,6 +111,7 @@ app.use(
       return callback(Object.assign(new Error(`Origin ${origin} not allowed by CORS`), { status: 403 }));
     },
     credentials: true,
+    exposedHeaders: ['X-Poster-Check'],
   })
 );
 // Cap request bodies — no legitimate JSON payload here is large, and an

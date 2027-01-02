@@ -14,6 +14,7 @@ const {
   briefFromVoice,
   draftFromBrief,
   writeInterviewQuestions,
+  posterFromReference,
 } = require('../controllers/jobController');
 const { protect, authorize } = require('../middleware/auth');
 const upload = require('../middleware/upload');
@@ -34,6 +35,7 @@ const canCreate = [protect, authorize('Admin', 'Recruiter', 'Hiring Manager')];
 router.post('/brief/voice', ...canCreate, upload.voice, briefFromVoice);
 router.post('/brief/draft', ...canCreate, draftFromBrief);
 router.post('/interview-questions', ...canCreate, writeInterviewQuestions);
+router.post('/poster', ...canCreate, upload.posterPictures, posterFromReference);
 
 router.route('/')
   .get(protect, getJobs)

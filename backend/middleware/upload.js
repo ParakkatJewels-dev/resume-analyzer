@@ -78,6 +78,14 @@ const voice = multer({
   fileFilter: (req, file, cb) => (/^(audio|video)\/(webm|mp4)/.test(file.mimetype || '') ? cb(null, true) : cb(new Error('Unsupported file type. Please record again or type it.'), false)),
 }).single('audio');
 
+// A reference poster and, if wanted, a photo. The browser makes them small first.
+const posterPictures = multer({
+  storage,
+  limits: { fileSize: 2 * 1024 * 1024, files: 2, fields: 12, fieldSize: 4000 },
+  fileFilter: (req, file, cb) => (/^image\/(jpeg|png|webp)$/.test(file.mimetype || '') ? cb(null, true) : cb(new Error('Unsupported file type. Please use a JPG or PNG picture.'), false)),
+}).fields([{ name: 'reference', maxCount: 1 }, { name: 'photo', maxCount: 1 }]);
+
+upload.posterPictures = posterPictures;
 upload.validateResumeContent = validateResumeContent;
 upload.voice = voice;
 module.exports = upload;

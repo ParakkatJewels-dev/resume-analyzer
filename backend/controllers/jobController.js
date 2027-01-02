@@ -9,6 +9,7 @@ const JobDeletion = require('../services/jobDeletion');
 const { failedDelete } = require('../utils/dbOutcome');
 const EmbeddingService = require('../services/embeddingService');
 const JobDraft = require('../services/jobDraft');
+const PosterArtist = require('../services/posterArtist');
 const InterviewAi = require('../services/interviewAi');
 const { MAX_QUESTIONS } = require('../utils/interviewRules');
 
@@ -166,6 +167,20 @@ exports.writeInterviewQuestions = draftStep(async (req, settings) => {
   if (!questions.length) throw Object.assign(new Error('The AI did not write any usable questions. Please try again.'), { status: 502 });
   return { questions };
 });
+
+// POST /api/jobs/poster   (multipart: reference, photo?, the poster's words, size, wish)
+// -> the picture itself; X-Poster-Check says which lines to look at.
+exports.posterFromReference = async (req, res) => {
+  try {
+    const file = (name) => req.files?.[name]?.[0]?.buffer;
+    const { image, mime, check } = await PosterArtist.make(await SettingsRepo.get(), { reference: file('reference'), photo: file('photo'), body: req.body || {} });
+    res.set({ 'X-Poster-Check': check ? check.join(',') || 'ok' : 'unknown', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+    return res.type(mime).send(image);
+  } catch (err) {
+    console.error('Poster failed:', err.message);
+    return res.status(err.status || 502).json({ success: false, message: err.status ? err.message : 'The AI could not make the poster. Please try again.' });
+  }
+};
 
 // @desc    Create new job posting
 // @route   POST /api/jobs

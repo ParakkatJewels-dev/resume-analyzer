@@ -419,6 +419,23 @@ const draws = {
   },
 };
 
+// A poster made by AI from a reference, with our real logo placed on top.
+export function drawMade(canvas, { size, picture, logo }) {
+  const { width, height } = SIZES[size];
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingQuality = 'high';
+  const scale = Math.max(width / picture.width, height / picture.height);
+  ctx.drawImage(picture, (width - picture.width * scale) / 2, (height - picture.height * scale) / 2, picture.width * scale, picture.height * scale);
+  const side = width * 0.11;
+  const top = width * 0.035;
+  ctx.beginPath();
+  ctx.roundRect((width - side) / 2, top, side, side, side * 0.16);
+  ctx.clip();
+  ctx.drawImage(logo, (width - side) / 2, top, side, side);
+}
+
 export function drawPoster(canvas, { size, style, color, text, logo, photo }) {
   const { width, height } = SIZES[size];
   Object.assign(canvas, { width, height });
