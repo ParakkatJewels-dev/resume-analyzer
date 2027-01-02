@@ -98,3 +98,10 @@ test('only known cheating signs are kept from a recording, and only when asked f
   assert.match(prompts[0], /readingAloud/);
   assert.doesNotMatch(prompts[1], /readingAloud/);
 });
+
+test('a question that judges the person is replaced, and ordinary ones are kept', async (t) => {
+  const harsh = ['You claim two years of experience. How do you find new buyers?', 'Your background is technical. How do you convince a buyer?', 'Your resume shows no sales targets. How do you reach goals?', 'You have no sales experience. Why should we choose you?'];
+  for (const q of harsh) assert.deepEqual((await build(t, ask(q), { aiQuestions: 1 })).questions, [FALLBACK_QUESTIONS[0]], q);
+  const fine = ["You don't have the ring a customer wants. What do you do?", 'What did you learn in your last job?', 'How do you use your experience at work?'];
+  assert.deepEqual((await build(t, ask(...fine))).questions, fine);
+});
