@@ -4,10 +4,14 @@ import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { usePosterExtraction } from '../context/PosterExtractionContext';
 import LocationSearchInput from '../components/LocationSearchInput';
-import InterviewSettingsFields, { defaultInterview, toRows } from '../components/InterviewSettingsFields';
+import FormSection from '../components/FormSection';
+import QuizBuilder from '../components/QuizBuilder';
+import InterviewSettingsFields, { MustHaveFields, defaultInterview, interviewLength, toRows } from '../components/InterviewSettingsFields';
 import JobBrief from '../components/JobBrief';
 import PosterMaker from '../components/PosterMaker';
-import { ChevronLeft, Loader2, AlertCircle, Sparkles, UploadCloud, CheckCircle2, X, Plus, Trash2, ClipboardList } from 'lucide-react';
+import { AlertCircle, CheckCircle2, ChevronLeft, FileText, Image as ImageIcon, ListChecks, Loader2, Mic, UploadCloud, Video, X } from 'lucide-react';
+
+const splitList = (text) => text.split(',').map((s) => s.trim()).filter(Boolean);
 
 const emptyForm = {
   title: '',
@@ -23,6 +27,11 @@ const emptyForm = {
   screeningQuestions: '', // one per line; shown on the public application form
 };
 
+// What every job needs before it can be posted, and the two people ask about most.
+const REQUIRED = { title: 'Job title', department: 'Department', experience: 'Experience', requiredSkills: 'Skills', description: 'Job description' };
+const ASK = ['department', 'location', 'salaryRange', 'experience'];
+const AUTO_QUESTIONS = 3; // written without asking, together with the job
+
 const JobForm = () => {
   const { id } = useParams();
   const isEdit = Boolean(id);
@@ -37,6 +46,12 @@ const JobForm = () => {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [started, setStarted] = useState(isEdit); // a new job begins with one box only
+  const [open, setOpen] = useState({ brief: !isEdit });
+  const [drafted, setDrafted] = useState(null); // { ask, missing, leftOut } after AI filled the form
+  const [places, setPlaces] = useState([]); // where earlier jobs were
+  const [writer, setWriter] = useState({ writing: false, error: '' });
+  const toggle = (id) => (isOpen) => setOpen((o) => ({ ...o, [id]: isOpen }));
 
   // AI poster extraction lives in a root-level context so the operation (and its
   // result) survives navigating away from this form mid-extraction.
@@ -89,10 +104,8 @@ const JobForm = () => {
             setError('Job not found.');
           }
         } else {
-          setFormData((prev) => ({
-            ...prev,
-            department: s.departments?.[0] || '',
-          }));
+          // Only a shortcut, so the form works without it.
+          api.get('/jobs').then((res) => setPlaces([...new Set((res.data.data || []).map((j) => j.location).filter(Boolean))].slice(0, 4))).catch(() => {});
         }
       } catch (err) {
         console.error(err);
@@ -109,43 +122,6 @@ const JobForm = () => {
     setFormData((prev) => ({ ...prev, [name]: value }));
   };
 
-  // --- Quiz builder handlers ---
-  const addQuestion = (type) =>
-    setQuiz((q) => ({
-      ...q,
-      questions: [
-        ...q.questions,
-        type === 'mcq'
-          ? { id: `q${Date.now()}`, type: 'mcq', question: '', options: ['', ''], correctIndex: 0 }
-          : { id: `q${Date.now()}`, type: 'text', question: '' },
-      ],
-    }));
-  const updateQuestion = (i, patch) =>
-    setQuiz((q) => ({ ...q, questions: q.questions.map((qq, idx) => (idx === i ? { ...qq, ...patch } : qq)) }));
-  const removeQuestion = (i) =>
-    setQuiz((q) => ({ ...q, questions: q.questions.filter((_, idx) => idx !== i) }));
-  const updateOption = (qi, oi, val) =>
-    setQuiz((q) => ({
-      ...q,
-      questions: q.questions.map((qq, idx) =>
-        idx === qi ? { ...qq, options: qq.options.map((o, j) => (j === oi ? val : o)) } : qq
-      ),
-    }));
-  const addOption = (qi) =>
-    setQuiz((q) => ({ ...q, questions: q.questions.map((qq, idx) => (idx === qi ? { ...qq, options: [...qq.options, ''] } : qq)) }));
-  const removeOption = (qi, oi) =>
-    setQuiz((q) => ({
-      ...q,
-      questions: q.questions.map((qq, idx) => {
-        if (idx !== qi) return qq;
-        const options = qq.options.filter((_, j) => j !== oi);
-        let correctIndex = qq.correctIndex;
-        if (oi === correctIndex) correctIndex = 0;
-        else if (oi < correctIndex) correctIndex -= 1;
-        return { ...qq, options, correctIndex };
-      }),
-    }));
-
   // Upload a hiring poster; the AI extraction runs in the shared context so it
   // isn't lost if the user navigates away before it finishes.
   const handlePosterUpload = (e) => {
@@ -156,28 +132,45 @@ const JobForm = () => {
     poster.extractPoster(file);
   };
 
+  const writeQuestions = async (job, settingsNow, count) => {
+    const { room } = interviewLength(settingsNow);
+    setWriter({ writing: true, error: '' });
+    try {
+      const { data } = await api.post('/jobs/interview-questions', { job, brief: settingsNow.brief, count: Math.max(1, Math.min(Number(count) || 1, room)), used: settingsNow.questions.map((q) => q.text) });
+      setInterview((now) => ({ ...now, questions: [...now.questions, ...toRows(data.data.questions)].slice(0, 20) }));
+      setWriter({ writing: false, error: '' });
+    } catch (err) {
+      setWriter({ writing: false, error: err.response?.data?.message || 'Could not write questions. Please try again.' });
+    }
+  };
+  const forAi = (form) => ({ title: form.title, experience: form.experience, description: form.description, requiredSkills: splitList(form.requiredSkills) });
+
+  // AI filled in a job, from the recruiter's words or an old poster. It replaces what
+  // is in the form, but never with an empty value, and then only asks for what is
+  // missing. Questions and checks someone already has are left alone.
+  const applyDraft = ({ job, mustHaves = [], missing = [], leftOut = [] }) => {
+    if (formData.description.trim() && !window.confirm('Replace the job details in the form with the new ones?')) return;
+    const filled = Object.fromEntries(Object.entries(job)
+      .map(([key, value]) => [key, Array.isArray(value) ? value.join(', ') : value])
+      .filter(([key, value]) => key in emptyForm && value));
+    const next = { ...formData, ...filled };
+    setFormData(next);
+    if (mustHaves.length) setInterview((i) => (i.mustHaves.length ? i : { ...i, mustHaves }));
+    if (!interview.questions.length && next.title) writeQuestions(forAi(next), interview, AUTO_QUESTIONS);
+    setDrafted({ ask: ASK.filter((key) => !String(next[key]).trim()), missing, leftOut });
+    setStarted(true);
+    setOpen((o) => ({ posterSeen: o.posterSeen }));
+  };
+
   // Apply a finished poster extraction to the form fields. This runs whether the
   // extraction completed while on this page or while the user was away and has
   // now returned to the Create Job form.
   useEffect(() => {
     if (isEdit || loading) return;
     if (poster.status === 'ready' && poster.result) {
-      const d = poster.result;
-      setFormData((prev) => ({
-        ...prev,
-        title: d.title || prev.title,
-        department: d.department || prev.department,
-        location: d.location || prev.location,
-        employmentType: d.employmentType || prev.employmentType,
-        salaryRange: d.salaryRange || prev.salaryRange,
-        experience: d.experience || prev.experience,
-        numberOpenings: d.numberOpenings || prev.numberOpenings,
-        requiredSkills: Array.isArray(d.requiredSkills) ? d.requiredSkills.join(', ') : prev.requiredSkills,
-        preferredSkills: Array.isArray(d.preferredSkills) ? d.preferredSkills.join(', ') : prev.preferredSkills,
-        description: d.description || prev.description,
-      }));
+      applyDraft({ job: poster.result });
       poster.consumeResult();
-      setToast({ type: 'success', message: 'Job details filled from the poster. Review and post.' });
+      setToast({ type: 'success', message: 'The job is filled from your poster. Please check it.' });
     } else if (poster.status === 'error' && poster.error) {
       setToast({ type: 'error', message: poster.error });
       poster.clear();
@@ -185,21 +178,15 @@ const JobForm = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [poster.status, poster.result, poster.error, loading, isEdit]);
 
-  const splitList = (text) => text.split(',').map((s) => s.trim()).filter(Boolean);
-
-  // The AI's draft replaces what is in the form, but never with an empty value.
-  const applyDraft = (d, mustHaves = []) => {
-    if (formData.description.trim() && !window.confirm('Replace the job details in the form with the new ones?')) return false;
-    const filled = Object.fromEntries(Object.entries(d)
-      .map(([key, value]) => [key, Array.isArray(value) ? value.join(', ') : value])
-      .filter(([key, value]) => key in emptyForm && value));
-    setFormData((prev) => ({ ...prev, ...filled }));
-    if (mustHaves.length) setInterview((i) => (i.mustHaves.length ? i : { ...i, mustHaves }));
-    return true;
-  };
-
   const handleSubmit = async (e) => {
     e.preventDefault();
+    // A box in a closed section cannot show what is wrong, so open it first.
+    const wrong = e.currentTarget.querySelector('input:invalid, select:invalid, textarea:invalid');
+    if (wrong) {
+      for (let el = wrong.closest('details'); el; el = el.parentElement.closest('details')) el.open = true;
+      requestAnimationFrame(() => wrong.reportValidity());
+      return;
+    }
     setSaving(true);
     setError('');
     try {
@@ -242,270 +229,156 @@ const JobForm = () => {
     );
   }
 
-  const inputClass =
-    'w-full h-10 px-3 border border-slate-200 dark:border-darkBorder rounded-xl bg-slate-50/50 dark:bg-slate-900 text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500';
-  const selectClass =
-    'w-full h-10 px-3 border border-slate-200 dark:border-darkBorder rounded-xl bg-white dark:bg-slate-900 text-xs text-slate-700 dark:text-slate-300 focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500';
-  const labelClass = 'text-[10.5px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider';
+  const inputClass = 'w-full h-11 px-3 border border-slate-300 dark:border-darkBorder rounded-xl bg-white dark:bg-slate-900 text-sm text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500';
+  const areaClass = inputClass.replace('h-11 px-3', 'p-3 leading-relaxed resize-y');
+  const labelClass = 'block space-y-1 text-sm font-semibold text-slate-800 dark:text-slate-100';
+  const hintClass = 'text-sm text-slate-600 dark:text-slate-400';
+  const reading = poster.status === 'extracting';
+
+  const missing = Object.entries(REQUIRED).filter(([key]) => !String(formData[key]).trim()).map(([, label]) => label);
+  const length = interviewLength(interview);
+  const questionCount = interview.questions.length + length.perCv || 3;
+  const withCv = [
+    interview.mustHaves.length && `${interview.mustHaves.length} must-have ${interview.mustHaves.length === 1 ? 'check' : 'checks'}`,
+    formData.screeningQuestions.trim() && `${formData.screeningQuestions.trim().split('\n').length} open`,
+    quiz.questions.length && `${quiz.questions.length} in the quiz`,
+  ].filter(Boolean).join(', ');
+
+  const department = (
+    <select required name="department" value={formData.department} onChange={handleInputChange} className={inputClass}>
+      <option value="">Choose a department</option>
+      {deptOptions.map((d) => <option key={d} value={d}>{d}</option>)}
+    </select>
+  );
+  const location = <LocationSearchInput value={formData.location} onChange={(val) => setFormData((f) => ({ ...f, location: val }))} placeholder="Start typing a city…" className={inputClass} />;
+  const choices = (name, list) => list.length > 0 && (
+    <span className="flex flex-wrap gap-2 pt-1">
+      {list.map((value) => <button key={value} type="button" onClick={() => setFormData((f) => ({ ...f, [name]: value }))} className="min-h-9 px-3 text-left rounded-full border border-slate-300 dark:border-darkBorder text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/50">{value}</button>)}
+    </span>
+  );
+  const QUICK = {
+    department: ['Which department?', department],
+    location: ['Where is the job?', <React.Fragment key="l">{location}{choices('location', places)}</React.Fragment>],
+    salaryRange: ['What is the salary? (you can leave it empty)', <input key="s" name="salaryRange" value={formData.salaryRange} onChange={handleInputChange} placeholder="₹25,000 to ₹35,000 a month" className={inputClass} />],
+    experience: ['How much experience?', <React.Fragment key="e"><input name="experience" value={formData.experience} onChange={handleInputChange} placeholder="2+ years" className={inputClass} />{choices('experience', ['Freshers can apply', '1+ years', '2+ years', '5+ years'])}</React.Fragment>],
+  };
 
   return (
-    <div className="space-y-3 animate-in fade-in duration-300 w-full mx-auto pb-10">
-      {/* Header */}
-      <div className="flex items-center gap-3.5 pb-2.5 border-b border-slate-200 dark:border-darkBorder">
-        <Link
-          to="/jobs"
-          className="p-2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 border border-slate-200 dark:border-darkBorder rounded-xl hover:bg-slate-50 dark:hover:bg-slate-900 transition"
-        >
-          <ChevronLeft size={16} />
-        </Link>
+    <div className="space-y-3 w-full pb-6 text-slate-700 dark:text-slate-300">
+      <div className="p-5 bg-gradient-to-r from-brand-600 to-indigo-700 text-white rounded-2xl shadow-md flex items-center gap-3">
+        <Link to="/jobs" aria-label="All jobs" className="h-10 w-10 shrink-0 flex items-center justify-center bg-white/10 hover:bg-white/20 border border-white/25 rounded-xl"><ChevronLeft size={17} /></Link>
         <div>
-          <h2 className="text-xl font-extrabold text-slate-800 dark:text-slate-100">
-            {isEdit ? 'Edit Job Posting' : 'Post New Job Opening'}
-          </h2>
-          <p className="text-xs text-slate-500">Define job specifications and skill thresholds.</p>
+          <h1 className="text-2xl font-bold tracking-tight">{isEdit ? 'Edit job' : 'New job'}</h1>
+          <p className="text-sm text-white/90">{isEdit ? 'Open only the part you want to change.' : started ? 'Check each part, then post the job.' : 'Tell us who you need. AI prepares the rest for you to check.'}</p>
         </div>
-
-        {/* AI poster extraction — top-right, only when creating a new job */}
-        {!isEdit && (
-          <label
-            title="Upload a hiring poster and let AI auto-fill the fields below"
-            className={`ml-auto flex items-center space-x-1.5 px-4 py-2.5 text-xs font-semibold rounded-xl shadow cursor-pointer transition ${
-              poster.status === 'extracting'
-                ? 'bg-slate-200 text-slate-400 dark:bg-slate-800 cursor-not-allowed'
-                : 'bg-gradient-to-r from-brand-600 to-indigo-600 hover:from-brand-700 hover:to-indigo-700 text-white'
-            }`}
-          >
-            {poster.status === 'extracting' ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
-            <span>{poster.status === 'extracting' ? 'Reading poster…' : 'Read an old poster'}</span>
-            <input
-              type="file"
-              accept="image/*,.pdf"
-              className="hidden"
-              disabled={poster.status === 'extracting'}
-              onChange={handlePosterUpload}
-            />
-          </label>
-        )}
       </div>
 
-      {error && (
-        <div className="p-3.5 bg-rose-500/10 border border-rose-500/20 text-rose-500 text-xs rounded-xl flex items-center">
-          <AlertCircle size={16} className="mr-2" />
-          <span>{error}</span>
-        </div>
-      )}
+      {error && <p role="alert" className="p-3.5 bg-rose-500/10 border border-rose-500/25 text-rose-700 dark:text-rose-300 text-sm rounded-xl flex items-center gap-2"><AlertCircle size={16} className="shrink-0" /> {error}</p>}
 
-      {/* Poster extraction status line (while running) */}
-      {!isEdit && poster.status === 'extracting' && (
-        <div className="flex items-center text-[11px] text-slate-500 dark:text-slate-400 px-0.5">
-          <UploadCloud size={13} className="mr-1.5 text-brand-500" />
-          <span className="truncate">
-            Extracting details from “{poster.posterName}”… You can keep working — this continues if you switch sections.
-          </span>
-        </div>
-      )}
-
-      <JobBrief value={interview.brief} onChange={(change) => setInterview((i) => ({ ...i, brief: change(i.brief) }))} onDraft={applyDraft} />
-
-      <form
-        onSubmit={handleSubmit}
-        className="p-4 bg-white dark:bg-darkCard border border-slate-200/60 dark:border-darkBorder rounded-2xl shadow-premium dark:shadow-premium-dark space-y-3"
-      >
-        <div className="grid grid-cols-2 sm:grid-cols-2 gap-4">
-          <div className="space-y-1">
-            <label className={labelClass}>Job Title</label>
-            <input type="text" required name="title" value={formData.title} onChange={handleInputChange} placeholder="Senior Full Stack Engineer" className={inputClass} />
-          </div>
-          <div className="space-y-1">
-            <label className={labelClass}>Department</label>
-            <select required name="department" value={formData.department} onChange={handleInputChange} className={selectClass}>
-              <option value="">Select Department</option>
-              {deptOptions.map((d) => (
-                <option key={d} value={d}>{d}</option>
-              ))}
-            </select>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-2 sm:grid-cols-1 md:grid-cols-2 gap-4">
-          <div className="space-y-1">
-            <label className={labelClass}>Location</label>
-            <LocationSearchInput
-              value={formData.location}
-              onChange={(val) => setFormData((f) => ({ ...f, location: val }))}
-              placeholder="Start typing a city…"
-              className={selectClass}
-            />
-          </div>
-          <div className="space-y-1">
-            <label className={labelClass}>Employment Type</label>
-            <select name="employmentType" value={formData.employmentType} onChange={handleInputChange} className={selectClass}>
-              <option value="Full-time">Full-time</option>
-              <option value="Part-time">Part-time</option>
-              <option value="Contract">Contract</option>
-              <option value="Internship">Internship</option>
-            </select>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-3  gap-4">
-          <div className="space-y-1 col-span-2">
-            <label className={labelClass}>Salary Range</label>
-            <input type="text" name="salaryRange" value={formData.salaryRange} onChange={handleInputChange} placeholder="e.g. ₹25,000 - ₹35,000 a month" className={inputClass} />
-          </div>
-          <div className="space-y-1">
-            <label className={labelClass}>Openings</label>
-            <input type="number" min="1" name="numberOpenings" value={formData.numberOpenings} onChange={handleInputChange} className={inputClass} />
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div className="space-y-1">
-            <label className={labelClass}>Experience Level Requirement</label>
-            <input type="text" required name="experience" value={formData.experience} onChange={handleInputChange} placeholder="e.g. 5+ Years, Mid-Senior level" className={inputClass} />
-          </div>
-  
-          <div className="space-y-1">
-            <label className={labelClass}>Required Skills (Comma separated)</label>
-            <input type="text" required name="requiredSkills" value={formData.requiredSkills} onChange={handleInputChange} placeholder="e.g. JavaScript, React, Node.js, Mongoose" className={inputClass} />
-          </div>
-  
-          <div className="space-y-1">
-            <label className={labelClass}>Preferred Skills (Comma separated)</label>
-            <input type="text" name="preferredSkills" value={formData.preferredSkills} onChange={handleInputChange} placeholder="e.g. AWS, Docker, Kubernetes" className={inputClass} />
-          </div>
-        </div>
-
-        <div className="space-y-1">
-          <label className={labelClass}>Full Job Description</label>
-          <textarea
-            required
-            name="description"
-            rows="5"
-            value={formData.description}
-            onChange={handleInputChange}
-            placeholder="Summarize role requirements, team profiles, and daily tasks..."
-            className="w-full p-3 border border-slate-200 dark:border-darkBorder rounded-xl bg-slate-50/50 dark:bg-slate-900 text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 resize-y"
-          />
-        </div>
-
-        <section aria-labelledby="poster-title" className="space-y-3 py-4 border-y border-slate-100 dark:border-darkBorder">
-          <div>
-            <h3 id="poster-title" className="text-sm font-bold text-slate-800 dark:text-slate-100">Poster</h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{formData.title.trim() ? 'Made from the details above. Changes and photos here are not saved with the job, so download the poster before you leave.' : 'Your poster appears here once the job has a title.'}</p>
-          </div>
-          {formData.title.trim() && <PosterMaker job={{ ...formData, requiredSkills: splitList(formData.requiredSkills) }} />}
-        </section>
-
-        <div className="space-y-1">
-          <label className={labelClass}>Screening Questions (optional — one per line)</label>
-          <textarea
-            name="screeningQuestions"
-            rows="3"
-            value={formData.screeningQuestions}
-            onChange={handleInputChange}
-            placeholder={'Why do you want this role?\nWhat is your notice period?'}
-            className="w-full p-3 border border-slate-200 dark:border-darkBorder rounded-xl bg-slate-50/50 dark:bg-slate-900 text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 resize-y"
-          />
-          <p className="text-[10px] text-slate-400">Shown to applicants on the public careers page (/careers).</p>
-        </div>
-
-        {/* Screening quiz builder */}
-        <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-darkBorder">
-          <div className="flex items-center justify-between flex-wrap gap-2">
-            <label className={`${labelClass} flex items-center`}>
-              <ClipboardList size={13} className="mr-1.5 text-brand-500" /> Screening Quiz (optional)
-            </label>
-            <div className="flex items-center gap-2">
-              <input
-                type="number" min="1" placeholder="Time limit (min)"
-                value={quiz.timeLimitMinutes}
-                onChange={(e) => setQuiz((q) => ({ ...q, timeLimitMinutes: e.target.value }))}
-                className="h-8 w-32 px-2 border border-slate-200 dark:border-darkBorder rounded-lg bg-white dark:bg-slate-900 text-[11px] text-slate-700 dark:text-slate-300 focus:outline-none"
-              />
-              <button type="button" onClick={() => addQuestion('mcq')} className="flex items-center gap-1 text-[11px] font-semibold px-2.5 h-8 rounded-lg bg-brand-500/10 text-brand-600 border border-brand-500/20 hover:bg-brand-500/20 transition">
-                <Plus size={12} /> MCQ
-              </button>
-              <button type="button" onClick={() => addQuestion('text')} className="flex items-center gap-1 text-[11px] font-semibold px-2.5 h-8 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition">
-                <Plus size={12} /> Text
-              </button>
-            </div>
-          </div>
-
-          {quiz.questions.length === 0 ? (
-            <p className="text-[10px] text-slate-400">Add multiple-choice (auto-scored) or open-text questions applicants answer when they apply.</p>
-          ) : (
-            <div className="space-y-2.5">
-              {quiz.questions.map((q, qi) => (
-                <div key={q.id} className="p-3 bg-slate-50/50 dark:bg-slate-900/20 border border-slate-200/50 dark:border-darkBorder/40 rounded-xl space-y-2">
-                  <div className="flex items-center gap-2">
-                    <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${q.type === 'mcq' ? 'bg-brand-500/10 text-brand-600' : 'bg-slate-200 dark:bg-slate-700 text-slate-500'}`}>
-                      {q.type === 'mcq' ? 'MCQ' : 'TEXT'}
-                    </span>
-                    <input
-                      value={q.question}
-                      onChange={(e) => updateQuestion(qi, { question: e.target.value })}
-                      placeholder={`Question ${qi + 1}`}
-                      className="flex-1 h-8 px-2.5 border border-slate-200 dark:border-darkBorder rounded-lg bg-white dark:bg-slate-900 text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-brand-500/20"
-                    />
-                    <button type="button" onClick={() => removeQuestion(qi)} className="p-1 text-slate-400 hover:text-rose-500 transition"><Trash2 size={14} /></button>
-                  </div>
-                  {q.type === 'mcq' && (
-                    <div className="space-y-1.5 pl-1">
-                      {q.options.map((o, oi) => (
-                        <div key={oi} className="flex items-center gap-2">
-                          <input
-                            type="radio" name={`correct-${q.id}`} checked={q.correctIndex === oi}
-                            onChange={() => updateQuestion(qi, { correctIndex: oi })}
-                            title="Mark as the correct answer"
-                            className="accent-emerald-600"
-                          />
-                          <input
-                            value={o}
-                            onChange={(e) => updateOption(qi, oi, e.target.value)}
-                            placeholder={`Option ${oi + 1}`}
-                            className="flex-1 h-7 px-2 border border-slate-200 dark:border-darkBorder rounded-lg bg-white dark:bg-slate-900 text-[11px] text-slate-700 dark:text-slate-300 focus:outline-none"
-                          />
-                          {q.options.length > 2 && (
-                            <button type="button" onClick={() => removeOption(qi, oi)} className="p-0.5 text-slate-400 hover:text-rose-500"><X size={13} /></button>
-                          )}
-                        </div>
-                      ))}
-                      <button type="button" onClick={() => addOption(qi)} className="flex items-center gap-1 text-[10px] font-semibold text-brand-500 hover:text-brand-600">
-                        <Plus size={11} /> Add option
-                      </button>
-                      <p className="text-[9px] text-slate-400">Select the radio next to the correct answer (auto-scored).</p>
-                    </div>
-                  )}
+      {/* Enter in a box must not post the job. */}
+      <form onSubmit={handleSubmit} noValidate onKeyDown={(e) => { if (e.key === 'Enter' && e.target.tagName === 'INPUT') e.preventDefault(); }} className={started ? 'grid lg:grid-cols-[minmax(0,1fr)_19rem] gap-3 items-start' : ''}>
+        <div className="space-y-3 min-w-0">
+          <FormSection
+            id="brief" icon={Mic} color="from-brand-500/15 to-indigo-500/5 text-brand-600 dark:text-brand-300" title="Who do you need?" open={!!open.brief} onToggle={toggle('brief')}
+            purpose="Say the job, the place, the salary and the kind of person. Malayalam or English." summary={interview.brief}
+          >
+            <JobBrief value={interview.brief} onChange={(change) => setInterview((i) => ({ ...i, brief: change(i.brief) }))} onDraft={applyDraft} />
+            {!started && (
+              <div className="mt-5 pt-4 border-t border-slate-200 dark:border-darkBorder space-y-4">
+                <div>
+                  <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">AI then prepares</p>
+                  <ul className={`${hintClass} mt-1.5 flex flex-wrap gap-x-5 gap-y-1`}>
+                    {['Job description', 'Poster', 'Must-have checks', 'Interview questions'].map((x) => <li key={x} className="flex items-center gap-1.5"><CheckCircle2 size={15} className="text-emerald-600 dark:text-emerald-400" aria-hidden="true" /> {x}</li>)}
+                  </ul>
                 </div>
-              ))}
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className={`min-h-11 px-4 flex items-center gap-2 border border-slate-300 dark:border-darkBorder rounded-xl text-sm font-semibold focus-within:ring-2 focus-within:ring-brand-500/40 ${reading ? 'opacity-60' : 'cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50'}`}>
+                    {reading ? <Loader2 size={15} className="animate-spin" /> : <UploadCloud size={15} />} {reading ? 'Reading your poster…' : 'Use an old poster instead'}
+                    <input type="file" accept="image/*,.pdf" className="sr-only" disabled={reading} onChange={handlePosterUpload} />
+                  </label>
+                  <button type="button" onClick={() => { setStarted(true); setOpen({ details: true }); }} className="min-h-11 px-4 rounded-xl text-sm font-semibold hover:bg-slate-50 dark:hover:bg-slate-800/50">Fill it in myself</button>
+                </div>
+              </div>
+            )}
+          </FormSection>
+
+          {started && <>
+            {drafted && (drafted.ask.length > 0 || drafted.missing.length > 0 || drafted.leftOut.length > 0) && (
+              <section aria-labelledby="ask-title" className="p-4 bg-amber-500/10 border border-amber-500/30 rounded-2xl space-y-4">
+                {drafted.ask.length > 0 && <>
+                  <h2 id="ask-title" className="text-base font-bold text-slate-800 dark:text-slate-100">You did not mention these</h2>
+                  <div className="grid sm:grid-cols-2 gap-4">
+                    {drafted.ask.map((key) => <div key={key} role="group" aria-label={QUICK[key][0]} className={labelClass}><span className="block">{QUICK[key][0]}</span>{QUICK[key][1]}</div>)}
+                  </div>
+                </>}
+                {drafted.missing.length > 0 && <div className="text-sm space-y-1"><p id={drafted.ask.length ? undefined : 'ask-title'} className="font-semibold text-slate-800 dark:text-slate-100">Applicants may also ask</p><ul className="list-disc pl-5">{drafted.missing.map((m) => <li key={m}>{m}</li>)}</ul><p>You can add the answers to the job description.</p></div>}
+                {drafted.leftOut.length > 0 && <div className="text-sm space-y-1"><p className="font-semibold text-slate-800 dark:text-slate-100">Left out, because a job posting should not ask for it</p><ul className="list-disc pl-5">{drafted.leftOut.map((m) => <li key={m}>{m}</li>)}</ul></div>}
+              </section>
+            )}
+
+            <FormSection
+              id="details" icon={FileText} color="from-purple-500/15 to-indigo-500/5 text-purple-600 dark:text-purple-400" title="Job details" open={!!open.details} onToggle={toggle('details')}
+              purpose="What applicants read on your careers page." need={missing.length ? `${missing.length} missing` : ''}
+              summary={[formData.title, formData.location, formData.salaryRange, formData.experience].filter(Boolean).join(' · ')}
+            >
+              <div className="grid sm:grid-cols-2 gap-4">
+                <label className={labelClass}>Job title<input required name="title" value={formData.title} onChange={handleInputChange} placeholder="Sales Executive" className={inputClass} /></label>
+                <label className={labelClass}>Department{department}</label>
+                <div className={labelClass}><span>Location</span>{location}</div>
+                <label className={labelClass}>Salary<input name="salaryRange" value={formData.salaryRange} onChange={handleInputChange} placeholder="₹25,000 to ₹35,000 a month" className={inputClass} /></label>
+                <label className={labelClass}>Experience<input required name="experience" value={formData.experience} onChange={handleInputChange} placeholder="2+ years" className={inputClass} /></label>
+                <div className="grid grid-cols-2 gap-4">
+                  <label className={labelClass}>Type<select name="employmentType" value={formData.employmentType} onChange={handleInputChange} className={inputClass}>{['Full-time', 'Part-time', 'Contract', 'Internship'].map((t) => <option key={t}>{t}</option>)}</select></label>
+                  <label className={labelClass}>People to hire<input type="number" min="1" name="numberOpenings" value={formData.numberOpenings} onChange={handleInputChange} className={inputClass} /></label>
+                </div>
+                <label className={labelClass}>Skills they must have, with commas<input required name="requiredSkills" value={formData.requiredSkills} onChange={handleInputChange} placeholder="Jewellery sales, good Malayalam" className={inputClass} /></label>
+                <label className={labelClass}>Nice to have, with commas<input name="preferredSkills" value={formData.preferredSkills} onChange={handleInputChange} placeholder="Hindi, social media" className={inputClass} /></label>
+                <label className={`${labelClass} sm:col-span-2`}>Job description<textarea required name="description" rows="9" value={formData.description} onChange={handleInputChange} placeholder="What the person will do, and who you are looking for." className={`${areaClass} font-normal`} /></label>
+              </div>
+            </FormSection>
+
+            <FormSection
+              id="poster" icon={ImageIcon} color="from-rose-500/15 to-orange-500/5 text-rose-600 dark:text-rose-400" title="Poster" open={!!open.poster} onToggle={(isOpen) => setOpen((o) => ({ ...o, poster: isOpen, posterSeen: o.posterSeen || isOpen }))}
+              purpose="To share on Instagram, WhatsApp or in print." summary={formData.title.trim() ? 'Add a poster you love and AI makes yours in the same style.' : ''}
+            >
+              {formData.title.trim() ? <>
+                <p className={`${hintClass} mb-3`}>The poster is not saved with the job, so download it before you leave.</p>
+                {(open.poster || open.posterSeen) && <PosterMaker job={{ ...formData, requiredSkills: splitList(formData.requiredSkills) }} />}
+              </> : <p className={hintClass}>Your poster appears here once the job has a title.</p>}
+            </FormSection>
+
+            <FormSection
+              id="with-cv" icon={ListChecks} color="from-amber-500/15 to-orange-500/5 text-amber-700 dark:text-amber-400" title="Questions with the CV" open={!!open.withCv} onToggle={toggle('withCv')}
+              purpose="Answered when someone applies, to see quickly who fits." summary={withCv || 'None. This is optional.'}
+            >
+              <div className="space-y-6">
+                <MustHaveFields value={interview} onChange={setInterview} />
+                <label className={labelClass}>Open questions (optional), one per line<textarea name="screeningQuestions" rows="3" value={formData.screeningQuestions} onChange={handleInputChange} placeholder={'Why do you want this role?\nWhen can you start?'} className={`${areaClass} font-normal`} /></label>
+                <QuizBuilder quiz={quiz} setQuiz={setQuiz} />
+              </div>
+            </FormSection>
+
+            <FormSection
+              id="interview" icon={Video} color="from-sky-500/15 to-blue-500/5 text-sky-700 dark:text-sky-400" title="Video interview" open={!!open.interview} onToggle={toggle('interview')}
+              purpose="Questions people answer on video. AI scores them for you." busy={writer.writing ? 'Writing questions…' : ''} need={writer.error ? 'Questions not written' : ''}
+              summary={`${questionCount} questions, up to ${length.minutes} minutes. ${interview.enabled ? `Sent automatically from a CV score of ${interview.minScore}.` : 'You choose who is invited.'}`}
+            >
+              <InterviewSettingsFields value={interview} onChange={setInterview} writer={{ ...writer, write: writeQuestions }} job={forAi(formData)} />
+            </FormSection>
+          </>}
+        </div>
+
+        {started && (
+          <aside aria-label="Post the job" className="sticky bottom-0 lg:top-0 lg:bottom-auto p-4 bg-white dark:bg-darkCard border border-slate-200/60 dark:border-darkBorder rounded-2xl shadow-premium dark:shadow-premium-dark space-y-3">
+            <p role="status" className={`text-sm ${missing.length ? 'text-amber-800 dark:text-amber-300' : 'text-slate-700 dark:text-slate-300'}`}>
+              {missing.length ? <><strong>Still needed:</strong> {missing.join(', ')}</> : <><strong className="text-emerald-700 dark:text-emerald-400">{isEdit ? 'Ready to save.' : 'Ready to post.'}</strong> {isEdit ? '' : 'Please read the job details once. Posting shows the job on your careers page. Nobody is messaged.'}</>}
+            </p>
+            <div className="flex lg:flex-col gap-2">
+              <button type="submit" disabled={saving || writer.writing} className="flex-1 min-h-11 px-4 flex items-center justify-center gap-2 text-sm font-semibold text-white bg-brand-600 hover:bg-brand-700 disabled:opacity-60 rounded-xl transition">{(saving || writer.writing) && <Loader2 size={15} className="animate-spin" />} {writer.writing ? 'Writing questions…' : isEdit ? 'Save changes' : 'Post job'}</button>
+              <button type="button" onClick={() => navigate(isEdit ? `/jobs/${id}` : '/jobs')} className="min-h-11 px-4 text-sm font-semibold rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition">Cancel</button>
             </div>
-          )}
-        </div>
-
-        <InterviewSettingsFields
-          value={interview} onChange={setInterview}
-          job={{ title: formData.title, experience: formData.experience, description: formData.description, requiredSkills: splitList(formData.requiredSkills) }}
-        />
-
-        {/* Actions */}
-        <div className="flex items-center justify-end space-x-3 pt-4 border-t border-slate-100 dark:border-darkBorder">
-          <button
-            type="button"
-            onClick={() => navigate('/jobs')}
-            className="px-4 py-2 text-xs font-semibold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition"
-          >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            disabled={saving}
-            className="flex items-center space-x-1.5 px-5 py-2.5 text-xs font-semibold text-white bg-brand-600 hover:bg-brand-700 disabled:opacity-50 disabled:cursor-not-allowed rounded-xl shadow transition"
-          >
-            {saving && <Loader2 size={14} className="animate-spin" />}
-            <span>{isEdit ? 'Save Changes' : 'Post Opening'}</span>
-          </button>
-        </div>
+          </aside>
+        )}
       </form>
 
       {/* Bottom-right toast for poster-extraction feedback */}

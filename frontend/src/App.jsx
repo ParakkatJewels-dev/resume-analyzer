@@ -19,7 +19,6 @@ import PortalReset from './pages/portal/PortalReset';
 import PortalDashboard from './pages/portal/PortalDashboard';
 import PortalApplicationDetail from './pages/portal/PortalApplicationDetail';
 import PortalProfile from './pages/portal/PortalProfile';
-import Dashboard from './pages/Dashboard';
 import Home from './pages/Home';
 import JobFlow from './pages/JobFlow';
 import Analytics from './pages/Analytics';
@@ -119,7 +118,7 @@ function App() {
               }
             >
               <Route index element={<Home />} />
-              <Route path="overview" element={<Dashboard />} />
+              <Route path="overview" element={<Navigate to="/" replace />} />
               <Route path="analytics" element={<Analytics />} />
               <Route path="jobs" element={<Jobs />} />
               <Route path="jobs/new" element={<JobForm />} />

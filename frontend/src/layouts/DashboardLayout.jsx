@@ -37,9 +37,7 @@ import {
   ScrollText,
   BarChart3,
   Megaphone,
-  Video,
-  PieChart,
-  ChevronDown
+  Video
 } from 'lucide-react';
 
 const DashboardLayout = () => {
@@ -98,7 +96,7 @@ const DashboardLayout = () => {
 
   const everyone = ['Admin', 'Recruiter', 'Hiring Manager'];
   const staff = ['Admin', 'Recruiter'];
-  // The menu follows the order of hiring; everything used now and then is under More.
+  // The menu follows the order of hiring, then the tools used now and then.
   const allowed = (items) => items.filter((item) => item.roles.includes(user?.role));
   const homeItem = { name: 'Home', path: '/', icon: LayoutDashboard };
   const flowItems = allowed([
@@ -108,33 +106,32 @@ const DashboardLayout = () => {
     { name: 'Video interviews', path: '/interviews', icon: Video, roles: everyone },
     { name: 'Final choice', path: '/pipeline', icon: Columns, roles: everyone },
   ]);
-  const moreItems = allowed([
+  const toolItems = allowed([
     { name: 'Upload CVs', path: '/upload', icon: UploadCloud, roles: staff },
     { name: 'Compare people', path: '/compare', icon: ArrowLeftRight, roles: everyone },
     { name: 'AI suggestions', path: '/shortlist', icon: Sparkles, roles: everyone },
     { name: 'Reports', path: '/analytics', icon: BarChart3, roles: everyone },
-    { name: 'Charts', path: '/overview', icon: PieChart, roles: everyone },
+  ]);
+  const officeItems = allowed([
     { name: 'Careers site accounts', path: '/applicants', icon: UserCheck, roles: staff },
     { name: 'Send a notice', path: '/notifications', icon: Bell, roles: ['Admin'] },
     { name: 'Activity history', path: '/audit', icon: ScrollText, roles: ['Admin'] },
+    { name: 'Settings', path: '/settings', icon: Settings, roles: everyone },
   ]);
-  const inMore = moreItems.some((item) => location.pathname.startsWith(item.path));
-  const [moreOpen, setMoreOpen] = useState(false);
-  const showMore = moreOpen || inMore;
-  const navLink = (item, number) => (
+  const navLink = (item) => (
     <NavLink
       key={item.path}
       to={item.path}
       end={item.path === '/'}
       className={({ isActive }) =>
         `flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${isActive
-          ? 'bg-brand-500/10 text-brand-700 dark:text-brand-300'
+          ? 'bg-gradient-to-r from-brand-500/15 to-indigo-500/5 text-brand-700 dark:text-brand-300 border-l-2 border-brand-500 pl-2.5'
           : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-200'
         }`
       }
       onClick={() => setSidebarOpen(false)}
     >
-      {number ? <span aria-hidden="true" className="w-[18px] text-center text-xs font-bold tabular-nums shrink-0">{number}</span> : <item.icon size={18} className="shrink-0" />}
+      <item.icon size={18} className="shrink-0" />
       <span>{item.name}</span>
     </NavLink>
   );
@@ -171,15 +168,12 @@ const DashboardLayout = () => {
         {/* Sidebar Navigation Links */}
         <nav className="flex-1 px-3 py-3 space-y-1 overflow-y-auto">
           {navLink(homeItem)}
-          <p className="px-3 pt-4 pb-1 text-xs text-slate-500 dark:text-slate-400">Hiring steps</p>
-          {flowItems.map((item, i) => navLink(item, i + 1))}
-          <div className="pt-4">
-            <button type="button" aria-expanded={showMore} onClick={() => setMoreOpen(!showMore)} disabled={inMore} className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-sm font-medium text-slate-600 dark:text-slate-400 enabled:hover:bg-slate-100 dark:enabled:hover:bg-slate-800/60">
-              More <ChevronDown size={16} className={`transition-transform ${showMore ? 'rotate-180' : ''}`} />
-            </button>
-            {showMore && <div className="space-y-1 mt-1">{moreItems.map((item) => navLink(item))}</div>}
-          </div>
-          <div className="pt-1">{navLink({ name: 'Settings', path: '/settings', icon: Settings })}</div>
+          {[['Hiring steps', flowItems], ['Tools', toolItems], ['Office', officeItems]].map(([label, items]) => (
+            <div key={label} role="group" aria-label={label} className="space-y-0.5">
+              <p className="px-3 pt-3 pb-1 text-xs text-slate-600 dark:text-slate-400">{label}</p>
+              {items.map((item) => navLink(item))}
+            </div>
+          ))}
         </nav>
 
         

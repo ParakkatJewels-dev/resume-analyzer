@@ -33,7 +33,7 @@ async function draftJob(settings, brief, departments = []) {
 - employmentType: exactly one of Full-time, Part-time, Contract, Internship.
 - requiredSkills: 3 to 8 short items that are really needed. preferredSkills: 0 to 5 items.
 - mustHaves: 0 to 4 questions to ask every applicant, only for hard requirements the employer really stated. type "yes" = they must answer yes ("Can you work in Kochi?"); "max" = their number may not be above value ("What monthly salary do you expect, in rupees?"); "min" = their number must reach value ("How many years of sales experience do you have?"). Never about the leftOut matters.
-- missing: short questions, at most 5, about important things they did not say, such as salary, location, experience or working hours.
+- missing: short questions, at most 3, about other important things they did not say, such as working hours or who they report to. Not about location, salary or experience: the form asks for those itself.
 - leftOut: anything they asked for that must not be in a job posting: age, gender, religion, caste, marital status, looks, health or similar. Name each in a few words and leave it out of every other field. Empty if there is none.`,
     `WHAT THE EMPLOYER SAID:\n${brief}`,
     InterviewAi.llmConfig(settings), { maxTokens: 4000 }

@@ -4,11 +4,12 @@ import { ArrowLeftRight, ChevronLeft, ChevronRight, Edit2, Image as ImageIcon, L
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { useLiveRefresh } from '../hooks/useLiveRefresh';
-import StepStrip from '../components/StepStrip';
+import StepCards from '../components/StepCards';
 import { STEPS, TODOS, canSeeStep } from '../utils/workflow';
 import { IntegrityPill, StatusPill, scoreColor, fmtWhen } from '../utils/interviewDisplay';
 
 const btn = 'h-9 px-3 flex items-center gap-1.5 border border-slate-200 dark:border-darkBorder rounded-xl text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800/50 disabled:opacity-40';
+const bannerBtn = 'h-10 px-3.5 flex items-center gap-1.5 bg-white/10 hover:bg-white/20 border border-white/25 rounded-xl text-sm font-semibold transition';
 const Score = ({ value }) => (value === null ? '—' : <span className={`font-bold ${scoreColor(value)}`}>{value}</span>);
 const ANALYSIS = { pending: 'Reading the CV', processing: 'Reading the CV', failed: 'Could not be read', rejected: 'May not be a CV' };
 
@@ -58,18 +59,18 @@ const JobFlow = () => {
   };
 
   return (
-    <div className="max-w-5xl mx-auto space-y-6 py-3 px-1 text-slate-700 dark:text-slate-300">
-      <div className="flex flex-wrap items-center gap-3">
-        <Link to="/jobs" aria-label="All jobs" className="p-2 border border-slate-200 dark:border-darkBorder rounded-xl"><ChevronLeft size={16} /></Link>
+    <div className="space-y-3 text-slate-700 dark:text-slate-300">
+      <div className="p-5 bg-gradient-to-r from-brand-600 to-indigo-700 text-white rounded-2xl shadow-md flex flex-wrap items-center gap-3">
+        <Link to="/jobs" aria-label="All jobs" className="h-10 w-10 flex items-center justify-center bg-white/10 hover:bg-white/20 border border-white/25 rounded-xl"><ChevronLeft size={17} /></Link>
         <div className="flex-1 min-w-48">
-          <h1 className="text-2xl font-bold text-slate-800 dark:text-slate-100">{data.job.title}</h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400">{[data.job.location, data.job.status === 'Active' ? 'Open' : data.job.status, data.job.autoInvite ? 'Good CVs are invited automatically' : 'You choose who is invited'].filter(Boolean).join(' · ')}</p>
+          <h1 className="text-2xl font-bold tracking-tight">{data.job.title}</h1>
+          <p className="text-sm text-white/90">{[data.job.location, data.job.status === 'Active' ? 'Open' : data.job.status, data.job.autoInvite ? 'Good CVs are invited automatically' : 'You choose who is invited'].filter(Boolean).join(' · ')}</p>
         </div>
-        {canManage && <><Link to={`/jobs/${id}/poster`} className={btn}><ImageIcon size={14} /> Make a poster</Link><Link to={`/jobs/${id}/edit`} className={btn}><Edit2 size={14} /> Edit job</Link></>}
+        {canManage && <><Link to={`/jobs/${id}/poster`} className={bannerBtn}><ImageIcon size={15} /> Make a poster</Link><Link to={`/jobs/${id}/edit`} className={bannerBtn}><Edit2 size={15} /> Edit job</Link></>}
       </div>
       {error && <p role="alert" className="text-sm text-rose-700 dark:text-rose-400">{error}</p>}
 
-      <StepStrip steps={steps} counts={data.steps} current={step} linkFor={(s) => `/jobs/${id}?step=${s.id}`} />
+      <StepCards steps={steps} counts={data.steps} current={step} linkFor={(s) => `/jobs/${id}?step=${s.id}`} />
 
       <section aria-label={STEPS.find((s) => s.id === step).label}>
         {step !== 'waiting' && shown?.length > 1 && (
@@ -81,7 +82,7 @@ const JobFlow = () => {
         {!shown ? <Loader2 size={22} aria-label="Loading" className="animate-spin text-brand-500 mx-auto my-12" /> : !shown.length ? (
           <p className="bg-white dark:bg-darkCard border border-slate-200/70 dark:border-darkBorder rounded-2xl px-4 py-8 text-sm text-center">{STEPS.find((s) => s.id === step).empty}</p>
         ) : (
-          <div className="bg-white dark:bg-darkCard border border-slate-200/70 dark:border-darkBorder rounded-2xl overflow-x-auto">
+          <div className="bg-white dark:bg-darkCard border border-slate-200/70 dark:border-darkBorder rounded-2xl shadow-premium dark:shadow-premium-dark overflow-x-auto">
             <table className="w-full text-sm">
               <thead><tr className="text-xs text-left text-slate-500 dark:text-slate-400 border-b border-slate-100 dark:border-darkBorder">
                 <th className="font-medium px-4 py-3">Person</th>

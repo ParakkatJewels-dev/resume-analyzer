@@ -1,3 +1,5 @@
+import { Columns, FileText, Megaphone, UserCheck, Video } from 'lucide-react';
+
 // The hiring steps, in order. Used by the menu, the home page and each job's page.
 export const STEPS = [
   { id: 'waiting', label: 'Waiting for CV', all: '/leads', empty: 'Nobody is waiting to send a CV.' },
@@ -6,6 +8,15 @@ export const STEPS = [
   { id: 'final', label: 'Final choice', all: '/pipeline', empty: 'Nobody has been chosen for the final round yet.' },
   { id: 'hired', label: 'Hired', empty: 'Nobody has been hired for this job yet.' },
 ];
+
+// The same icon and colour for a step everywhere.
+export const STEP_LOOK = {
+  waiting: { icon: Megaphone, color: 'from-amber-500/15 to-orange-500/5 text-amber-700 dark:text-amber-400' },
+  cv: { icon: FileText, color: 'from-purple-500/15 to-indigo-500/5 text-purple-600 dark:text-purple-400' },
+  interview: { icon: Video, color: 'from-sky-500/15 to-blue-500/5 text-sky-700 dark:text-sky-400' },
+  final: { icon: Columns, color: 'from-rose-500/15 to-orange-500/5 text-rose-600 dark:text-rose-400' },
+  hired: { icon: UserCheck, color: 'from-emerald-500/15 to-teal-500/5 text-emerald-700 dark:text-emerald-400' },
+};
 
 // What staff need to do next. `text` completes "3 people…".
 export const TODOS = {
