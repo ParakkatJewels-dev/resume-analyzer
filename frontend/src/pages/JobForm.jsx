@@ -6,6 +6,7 @@ import { usePosterExtraction } from '../context/PosterExtractionContext';
 import LocationSearchInput from '../components/LocationSearchInput';
 import InterviewSettingsFields, { defaultInterview, toRows } from '../components/InterviewSettingsFields';
 import JobBrief from '../components/JobBrief';
+import PosterMaker from '../components/PosterMaker';
 import { ChevronLeft, Loader2, AlertCircle, Sparkles, UploadCloud, CheckCircle2, X, Plus, Trash2, ClipboardList } from 'lucide-react';
 
 const emptyForm = {
@@ -215,7 +216,7 @@ const JobForm = () => {
       };
       const res = isEdit ? await api.put(`/jobs/${id}`, payload) : await api.post('/jobs', payload);
       if (res.data.success) {
-        navigate('/jobs');
+        navigate(`/jobs/${isEdit ? id : res.data.data._id}`);
       } else {
         setError('Could not save the job posting.');
         setSaving(false);
@@ -275,7 +276,7 @@ const JobForm = () => {
             }`}
           >
             {poster.status === 'extracting' ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
-            <span>{poster.status === 'extracting' ? 'Reading poster…' : 'Fill from Poster'}</span>
+            <span>{poster.status === 'extracting' ? 'Reading poster…' : 'Read an old poster'}</span>
             <input
               type="file"
               accept="image/*,.pdf"
@@ -387,6 +388,14 @@ const JobForm = () => {
             className="w-full p-3 border border-slate-200 dark:border-darkBorder rounded-xl bg-slate-50/50 dark:bg-slate-900 text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500 resize-y"
           />
         </div>
+
+        <section aria-labelledby="poster-title" className="space-y-3 py-4 border-y border-slate-100 dark:border-darkBorder">
+          <div>
+            <h3 id="poster-title" className="text-sm font-bold text-slate-800 dark:text-slate-100">Poster</h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{formData.title.trim() ? 'Made from the details above. Changes and photos here are not saved with the job, so download the poster before you leave.' : 'Your poster appears here once the job has a title.'}</p>
+          </div>
+          {formData.title.trim() && <PosterMaker job={{ ...formData, requiredSkills: splitList(formData.requiredSkills) }} />}
+        </section>
 
         <div className="space-y-1">
           <label className={labelClass}>Screening Questions (optional — one per line)</label>

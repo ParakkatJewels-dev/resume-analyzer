@@ -298,12 +298,6 @@ const Jobs = () => {
                             >
                               <Edit2 size={13} className="mr-2" /> Edit Posting
                             </button>
-                            <Link
-                              to={`/jobs/${job._id}/poster`}
-                              className="flex items-center w-full px-3.5 py-2 hover:bg-slate-50 dark:hover:bg-slate-800/50 text-slate-700 dark:text-slate-300 text-left"
-                            >
-                              <ImageIcon size={13} className="mr-2" /> Make a poster
-                            </Link>
                             <button
                               onClick={() => handleDuplicateJob(job._id)}
                               className="flex items-center w-full px-3.5 py-2 hover:bg-slate-50 dark:hover:bg-slate-800/50 text-slate-700 dark:text-slate-300 text-left"
@@ -388,6 +382,12 @@ const Jobs = () => {
                   )}
                 </div>
               </div>
+
+              {isHR && (
+                <Link to={`/jobs/${job._id}/poster`} className="self-start mt-4 min-h-10 px-3 flex items-center gap-1.5 border border-slate-200 dark:border-darkBorder rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition">
+                  <ImageIcon size={14} /> Make a poster
+                </Link>
+              )}
 
               {/* Card Footer */}
               <div className="flex items-center justify-between mt-6 pt-4 border-t border-slate-100 dark:border-darkBorder">

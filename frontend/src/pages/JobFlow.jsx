@@ -65,7 +65,7 @@ const JobFlow = () => {
           <h1 className="text-2xl font-bold text-slate-800 dark:text-slate-100">{data.job.title}</h1>
           <p className="text-xs text-slate-500 dark:text-slate-400">{[data.job.location, data.job.status === 'Active' ? 'Open' : data.job.status, data.job.autoInvite ? 'Good CVs are invited automatically' : 'You choose who is invited'].filter(Boolean).join(' · ')}</p>
         </div>
-        {canManage && <><Link to={`/jobs/${id}/poster`} className={btn}><ImageIcon size={14} /> Poster</Link><Link to={`/jobs/${id}/edit`} className={btn}><Edit2 size={14} /> Edit job</Link></>}
+        {canManage && <><Link to={`/jobs/${id}/poster`} className={btn}><ImageIcon size={14} /> Make a poster</Link><Link to={`/jobs/${id}/edit`} className={btn}><Edit2 size={14} /> Edit job</Link></>}
       </div>
       {error && <p role="alert" className="text-sm text-rose-700 dark:text-rose-400">{error}</p>}
 

@@ -157,7 +157,7 @@ const JobBrief = ({ value, onChange, onDraft }) => {
       {error && <p role="alert" className="text-xs text-rose-600 dark:text-rose-400">{error}</p>}
       {notes && (
         <div role="status" className="p-3 rounded-xl text-xs leading-relaxed border bg-amber-500/10 text-amber-900 dark:text-amber-100 border-amber-500/20 space-y-2">
-          <p className="font-semibold">The form below is filled in. Please check it before you post.</p>
+          <p className="font-semibold">The form and the poster below are ready. Please check them before you post.</p>
           {notes.missing?.length > 0 && <div><p>You did not mention:</p><ul className="list-disc pl-4">{notes.missing.map((m) => <li key={m}>{m}</li>)}</ul></div>}
           {notes.leftOut?.length > 0 && <div><p>Left out, because a job posting should not ask for it:</p><ul className="list-disc pl-4">{notes.leftOut.map((m) => <li key={m}>{m}</li>)}</ul></div>}
         </div>
