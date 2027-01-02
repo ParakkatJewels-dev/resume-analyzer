@@ -43,6 +43,8 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+  // Safari asks for a video in pieces and refuses a whole file from the cache.
+  if (url.pathname.startsWith('/interviewer/')) return;
 
   // HTML navigations: network-first so new deploys are picked up immediately.
   if (req.mode === 'navigate') {
