@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
-import { ArrowDown, ArrowUp, Loader2, Plus, Sparkles, Trash2, Video } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { ArrowDown, ArrowUp, Loader2, Plus, Sparkles, Trash2, Video, Volume2 } from 'lucide-react';
 import api from '../services/api';
+import { playVoice, stopVoice, unlockVoice } from '../utils/interviewerVoice';
 import { SCORING_AREAS } from '../utils/interviewDisplay';
 
 const fieldCls = 'w-full px-3 border border-slate-200 dark:border-darkBorder rounded-xl bg-white dark:bg-slate-900 text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500';
@@ -20,7 +21,7 @@ const NUMBERS = [
 ];
 
 const SWITCHES = [
-  { key: 'interviewer', label: 'AI interviewer on screen', hint: 'Reads each question aloud. The applicant’s own face is hidden.' },
+  { key: 'interviewer', label: 'AI interviewer on screen', hint: 'Reads each question aloud. Applicants see themselves in a small box.' },
   { key: 'followUp', label: 'One follow-up question', hint: 'AI asks about something they said. Hard to prepare for.' },
   { key: 'shuffle', label: 'Different question order', hint: 'Each applicant gets the shared questions in another order.' },
   { key: 'checkRecording', label: 'Check recordings for cheating signs', hint: 'Other voices, a phone or notes, and reading aloud. Hints for your team only.' },
@@ -121,6 +122,7 @@ const InterviewSettingsFields = ({ value, onChange, job }) => {
             </label>
           ))}
         </div>
+        {value.interviewer && <VoiceSample language={value.language} />}
       </fieldset>
 
       <fieldset className="space-y-2.5">
@@ -193,6 +195,35 @@ const InterviewSettingsFields = ({ value, onChange, job }) => {
         </label>
         <p className={hintCls}>Used for interviews scored from now on. To apply it to an older interview, open it and choose Score again.</p>
       </fieldset>
+    </div>
+  );
+};
+
+// Hear the interviewer without doing an interview.
+const VoiceSample = ({ language }) => {
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  useEffect(() => stopVoice, []);
+  const hear = async (lang) => {
+    unlockVoice();
+    setBusy(lang);
+    setError('');
+    try {
+      const { data } = await api.post('/interviews/voice-sample', { language: lang });
+      playVoice(data.data, () => {});
+    } catch (err) { setError(err.response?.data?.message || 'Could not get the voice. Please try again.'); } finally { setBusy(''); }
+  };
+  return (
+    <div>
+      <div className="flex flex-wrap items-center gap-2">
+        <span className={hintCls}>Hear the voice:</span>
+        {[['en', 'English'], ['ml', 'മലയാളം']].filter(([lang]) => language === 'choice' || lang === 'en' || lang === language).map(([lang, label]) => (
+          <button key={lang} type="button" disabled={!!busy} onClick={() => hear(lang)} className={`${smallBtn} border border-slate-200 dark:border-darkBorder text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-900`}>
+            {busy === lang ? <Loader2 size={14} className="animate-spin" /> : <Volume2 size={14} />} {label}
+          </button>
+        ))}
+      </div>
+      {error && <p role="alert" className="text-xs text-rose-600 dark:text-rose-400 mt-1">{error}</p>}
     </div>
   );
 };

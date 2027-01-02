@@ -7,7 +7,7 @@ import api from '../services/api';
 import usePageTitle from '../hooks/usePageTitle';
 import { Proctor } from '../utils/proctor';
 import Interviewer from '../components/Interviewer';
-import { canSpeak, speak, stopVoice, unlockVoice } from '../utils/interviewerVoice';
+import { playVoice, stopVoice, unlockVoice } from '../utils/interviewerVoice';
 
 // Candidate-facing video interview. The signed link (sent by WhatsApp or email)
 // is the credential. Questions are revealed one at a time by the server, which
@@ -75,6 +75,7 @@ const VideoInterview = () => {
   const [question, setQuestion] = useState('');
   const [language, setLanguage] = useState('en'); // which wording of each question to show
   const [speaking, setSpeaking] = useState(false);
+  const [voice, setVoice] = useState(null); // the question read aloud, when there is a voice
   const [left, setLeft] = useState(0);
   const [progress, setProgress] = useState(0);
   const [consent, setConsent] = useState(false);
@@ -452,9 +453,6 @@ const VideoInterview = () => {
 
   const timing = useRef({ prepEnds: 0, ends: 0 });
   const limitRef = useRef(0); // time allowed for this answer
-  // Malayalam script is read by the Malayalam voice, anything else by the English one.
-  const voiceLanguage = (text) => (/[\u0D00-\u0D7F]/.test(text) ? 'ml' : 'en');
-  const readAloud = (text) => speak(text, voiceLanguage(text), setSpeaking);
   const showQuestion = async () => {
     goFullscreen();
     if (info.interviewer) unlockVoice();
@@ -470,18 +468,19 @@ const VideoInterview = () => {
       }
     }
     try {
-      const { data } = await send(`/questions/${index}/start`);
+      const { data } = await send(`/questions/${index}/start`, { language });
       const began = performance.now() - data.data.elapsedMs;
       const prepEnds = began + info.prepSeconds * 1000;
       timing.current = { prepEnds, ends: prepEnds + data.data.answerSeconds * 1000 };
       limitRef.current = data.data.answerSeconds * 1000;
       const shown = language === 'ml' && data.data.translation ? data.data.translation : data.data.question;
       setQuestion(shown);
+      setVoice(data.data.voice || null);
       proctorRef.current?.watch(index);
       if (timing.current.ends - performance.now() < MIN_ANSWER_MS) { await save(); return; }
       setLeft(prepEnds - performance.now());
       setPhase('prep');
-      if (info.interviewer && info.prepSeconds) readAloud(shown);
+      if (data.data.voice) playVoice(data.data.voice, setSpeaking);
     } catch (err) {
       if (err.response?.status === 410) load();
       else setError(messageOf(err, 'Could not load the question. Check your connection and try again.'));
@@ -726,16 +725,16 @@ const VideoInterview = () => {
         {info.interviewer ? (
           <>
             <Interviewer speaking={speaking} listening={recording && live} />
-            {/* Still playing, because the camera check reads it, but not shown. */}
-            <div aria-hidden className="absolute inset-0 opacity-0 pointer-events-none"><Preview attach={attachVideo} className="aspect-[4/3] sm:aspect-video" /></div>
+            {/* Small, as in a video call: people can see they are in the picture without watching themselves. */}
+            <div className="absolute right-3 bottom-3 w-[27%] max-w-36 border-2 border-white shadow-lg overflow-hidden"><Preview attach={attachVideo} className="aspect-[3/4] sm:aspect-[4/3]" /></div>
           </>
         ) : <Preview attach={attachVideo} className="aspect-[4/3] sm:aspect-video" />}
         {warning && (
           <p role="status" className="absolute inset-x-0 top-0 bg-amber-300 text-black text-sm font-semibold text-center py-2">{warning}</p>
         )}
       </div>
-      {info.interviewer && !recording && canSpeak(voiceLanguage(question)) && (
-        <button type="button" onClick={() => readAloud(question)} disabled={speaking}
+      {voice && !recording && (
+        <button type="button" onClick={() => playVoice(voice, setSpeaking)} disabled={speaking}
           className="mx-auto mt-3 min-h-11 px-4 flex items-center gap-2 text-sm font-semibold underline underline-offset-4 disabled:opacity-50">
           <Volume2 size={16} /> {speaking ? 'Reading the question…' : 'Read again'}
         </button>

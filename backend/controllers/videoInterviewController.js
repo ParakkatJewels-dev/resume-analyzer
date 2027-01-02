@@ -5,6 +5,8 @@ const CandidateRepo = require('../models/candidateRepo');
 const AuditRepo = require('../models/auditRepo');
 const Storage = require('../services/interviewStorage');
 const Interviews = require('../services/videoInterviewService');
+const Voice = require('../services/interviewerVoice');
+const SettingsRepo = require('../models/settingsRepo');
 const NotificationRepo = require('../models/notificationRepo');
 const { tokenId, isCurrentToken, summarizeIntegrity, EVENT_TYPES, SERVER_EVENTS } = require('../utils/interviewRules');
 
@@ -130,14 +132,28 @@ exports.requestLink = handler(async (req, res) => {
   ok(res, { linkRequest: 'pending' });
 });
 
-// POST /api/public/interview/:token/questions/:index/start
+// The question read aloud, made only the first time it is shown, so repeating the
+// request costs nothing. Null whenever there is no voice: the text is enough.
+const voiceFor = async (row, index, language) => {
+  if (row.config.interviewer !== true || !row.config.prepSeconds || await Repo.findAnswer(row.id, index)) return null;
+  try {
+    return await Voice.speak(await SettingsRepo.get(), Voice.questionLine(row, index, language));
+  } catch (err) {
+    console.error('[interview] no voice for a question:', err.message);
+    return null;
+  }
+};
+
+// POST /api/public/interview/:token/questions/:index/start   { language }
 exports.startQuestion = handler(async (req, res) => {
   requireActive(req);
   const index = questionIndex(req);
   // The follow-up is written before the clock starts, so the wait costs no time.
   const row = await Interviews.prepareFollowUp(req.interview);
+  const translation = row.config.translations?.[index] || '';
+  const voice = await voiceFor(row, index, req.body.language === 'ml' && translation ? 'ml' : 'en');
   const answer = await Repo.startAnswer(row.id, index);
-  ok(res, { question: row.questions[index], translation: row.config.translations?.[index] || '', elapsedMs: Math.max(0, Date.now() - new Date(answer.started_at)), answerSeconds: secondsFor(row, index) });
+  ok(res, { question: row.questions[index], translation, voice, elapsedMs: Math.max(0, Date.now() - new Date(answer.started_at)), answerSeconds: secondsFor(row, index) });
 });
 
 // POST /api/public/interview/:token/questions/:index/replace   { seen }
@@ -335,6 +351,17 @@ exports.getLink = handler(async (req, res) => {
 });
 
 // DELETE /api/interviews/:id: removes the recordings and lets the person be invited again.
+// POST /api/interviews/voice-sample   { language }
+// Lets staff hear the interviewer before applicants do.
+exports.voiceSample = handler(async (req, res) => {
+  try {
+    ok(res, await Voice.sample(await SettingsRepo.get(), req.body.language === 'ml' ? 'ml' : 'en'));
+  } catch (err) {
+    console.error('[interview] voice sample failed:', err.message);
+    throw httpError(err.status || 502, err.status ? err.message : 'The voice could not be made. Please try again.');
+  }
+});
+
 exports.remove = handler(async (req, res) => {
   const row = await findOr404(req.params.id);
   await Repo.remove(row.id);

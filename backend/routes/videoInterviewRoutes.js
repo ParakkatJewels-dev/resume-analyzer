@@ -9,6 +9,7 @@ router.use(protect);
 router.get('/', c.list);
 router.post('/', manage, c.create);
 router.post('/invite-top', manage, c.createTop);
+router.post('/voice-sample', manage, c.voiceSample);
 router.get('/:id', c.get);
 router.get('/:id/link', manage, c.getLink);
 router.post('/:id/new-link', manage, c.newLink);
