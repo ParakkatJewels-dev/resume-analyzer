@@ -1366,6 +1366,57 @@ test('reminders: an interview not started yet gets the same link once; a started
   assert.equal(db.video_interviews[0].status, 'invited');
 });
 
+// ======================= thank-you after an interview =======================
+const { thankOnce } = require('../services/reminders');
+const thanks = (settings, now = NOON) => { mock.method(SettingsRepo, 'get', async () => ({ whatsappThanksTemplateName: 'interview_completed', ...settings })); return thankOnce({ now }); };
+const thanked = [];
+const finished = (c, row) => ({ id: randomUUID(), candidate_id: c.id, job_id: 'j1', status: 'submitted', questions: ['a', 'b'], current_question: 2, submitted_at: ago(0.1), ...row });
+const catchThanks = () => { thanked.length = 0; mock.method(WhatsApp, 'sendInterviewThanks', async (_, m) => { thanked.push(m.toPhone); return { sent: true }; }); };
+
+test('thank-you: once, only to someone who just answered every question, and off until it is named', async () => {
+  catchThanks();
+  const person = (i, row) => add({ name: `Test ${i}`, phone: `+91000000020${i}`, email: '', ...row });
+  db.video_interviews = [
+    finished(person(1)),
+    finished(person(2), { status: 'completed' }), // scored before the message went out
+    finished(person(3), { current_question: 1 }), // ran out of time
+    finished(person(4), { submitted_at: ago(3) }), // finished before it was switched on
+    finished(person(5), { status: 'in_progress', submitted_at: null }),
+    finished(person(6, { status: 'Rejected' })),
+    finished(person(7, { withdrawn_at: ago(1) })),
+    finished(person(8, { contact_hold: 'shared_phone' })),
+    finished(person(9, { deleted_at: ago(1) })),
+  ];
+  assert.deepEqual(await thanks({ whatsappThanksTemplateName: '' }), { thanked: 0 });
+  assert.deepEqual(thanked, []);
+  assert.deepEqual(await thanks(), { thanked: 2 });
+  assert.deepEqual(await thanks(), { thanked: 0 });
+  assert.deepEqual(thanked, ['+910000000201', '+910000000202']);
+  assert.deepEqual(db.video_interviews.slice(0, 2).map((v) => v.status), ['submitted', 'completed']);
+});
+
+test('thank-you: a shared number, or a failed check, sends nothing', async () => {
+  catchThanks();
+  db.video_interviews = [finished(add({ name: 'Test One', phone: P1 }))];
+  add({ name: 'Test Two', phone: P1 });
+  await thanks();
+  db.candidates = [];
+  db.video_interviews = [finished(add({ name: 'Test Three', phone: P2 }))];
+  fail = (fn) => fn === 'contact_matches';
+  await thanks().catch(() => {});
+  assert.deepEqual(thanked, []);
+});
+
+test('thank-you: the message carries only a neutral greeting and the job', async () => {
+  const post = mock.method(axios, 'post', async () => ({ data: { messages: [{ id: 'm1' }] } })).mock;
+  const settings = { whatsappAccessToken: 'made-up', whatsappPhoneNumberId: '1', whatsappThanksTemplateName: 'interview_completed' };
+  assert.equal((await WhatsApp.sendInterviewThanks(settings, { toPhone: P1, jobTitle: 'Sales Executive' })).sent, true);
+  const { template } = post.calls[0].arguments[1];
+  assert.equal(template.name, 'interview_completed');
+  assert.deepEqual(template.components[0].parameters.map((p) => p.text), ['there', 'Sales Executive']);
+  assert.equal((await WhatsApp.sendInterviewThanks({ ...settings, whatsappThanksTemplateName: '' }, { toPhone: P1 })).skipped, 'not_configured');
+});
+
 // ======================= meeting times and offers =======================
 const SLOT = (days) => new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate() + days, 5)).toISOString();
 const makeLink = (c, body, as = 'Recruiter') => call('POST', '/candidate-links', { as, body: { candidateId: c.id, ...body } });

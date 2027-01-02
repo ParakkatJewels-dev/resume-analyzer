@@ -35,7 +35,7 @@ const buildTemplateBody = ({ templateName, to, name, jobTitle, uploadUrl }) => (
         parameters: [
           { type: 'text', text: String(name || 'there') },
           { type: 'text', text: String(jobTitle || 'the role') },
-          { type: 'text', text: String(uploadUrl || '') },
+          ...(uploadUrl === undefined ? [] : [{ type: 'text', text: String(uploadUrl || '') }]),
         ],
       },
     ],
@@ -58,6 +58,15 @@ async function sendInterviewInvite(settings, { toPhone, jobTitle, link }) {
     return { sent: false, skipped: 'not_configured' };
   }
   return sendTemplate(settings, settings.whatsappInterviewTemplateName, { toPhone, jobTitle, uploadUrl: link });
+}
+
+// Thank-you after a finished interview. Its own approved template with two
+// variables: {{1}} greeting, {{2}} job title. Never throws.
+async function sendInterviewThanks(settings, { toPhone, jobTitle }) {
+  if (!settings?.whatsappAccessToken || !settings.whatsappPhoneNumberId || !settings.whatsappThanksTemplateName) {
+    return { sent: false, skipped: 'not_configured' };
+  }
+  return sendTemplate(settings, settings.whatsappThanksTemplateName, { toPhone, jobTitle });
 }
 
 // {{1}} is always the neutral "there": the number may now belong to someone else,
@@ -207,6 +216,6 @@ async function sendText(settings, toPhone, text) {
 }
 
 module.exports = {
-  isConfigured, isInboundConfigured, sendResumeRequest, sendInterviewInvite, normalizePhone, buildTemplateBody,
+  isConfigured, isInboundConfigured, sendResumeRequest, sendInterviewInvite, sendInterviewThanks, normalizePhone, buildTemplateBody,
   verifyWebhookSignature, parseInboundMessages, downloadMedia, sendText, activateNumber, connectReplies,
 };

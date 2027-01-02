@@ -29,6 +29,7 @@ const IntegrationsPanel = () => {
   const [waPin, setWaPin] = useState('');
 
   const [waInterviewTemplate, setWaInterviewTemplate] = useState('');
+  const [waThanksTemplate, setWaThanksTemplate] = useState('');
   const [transcriptionKey, setTranscriptionKey] = useState('');
   const [serviceAccount, setServiceAccount] = useState('');
   const [sheetJob, setSheetJob] = useState('');
@@ -47,6 +48,7 @@ const IntegrationsPanel = () => {
         setWaPhoneId(d.whatsappPhoneNumberId || '');
         setWaTemplate(d.whatsappTemplateName || '');
         setWaInterviewTemplate(d.whatsappInterviewTemplateName || '');
+        setWaThanksTemplate(d.whatsappThanksTemplateName || '');
       }
       if (j.data.success) setJobs(j.data.data || []);
     } catch {
@@ -110,7 +112,7 @@ const IntegrationsPanel = () => {
   };
 
   const saveInterview = async () => {
-    const payload = { whatsappInterviewTemplateName: waInterviewTemplate };
+    const payload = { whatsappInterviewTemplateName: waInterviewTemplate, whatsappThanksTemplateName: waThanksTemplate };
     if (transcriptionKey.trim()) payload.transcriptionApiKey = transcriptionKey.trim();
     if (await run('saveInterview', () => api.put('/settings', payload), 'Interview settings saved.')) setTranscriptionKey('');
   };
@@ -321,6 +323,9 @@ const IntegrationsPanel = () => {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           <Field label="WhatsApp interview template name" hint="An approved template with 3 body variables: {{1}} name, {{2}} role, {{3}} interview link. Leave blank to invite by email only.">
             <input value={waInterviewTemplate} onChange={(e) => setWaInterviewTemplate(e.target.value)} placeholder="video_interview_invite" className={inputCls} />
+          </Field>
+          <Field label="Thank-you message after the interview" hint="An approved template with 2 body variables: {{1}} greeting, {{2}} role. Sent once on WhatsApp to people who answer every question. Leave blank to send nothing.">
+            <input value={waThanksTemplate} onChange={(e) => setWaThanksTemplate(e.target.value)} placeholder="interview_completed" className={inputCls} />
           </Field>
           <Field label="Speech-to-text key" hint={cfg?.transcriptionKeyMasked ? `Saved: ${cfg.transcriptionKeyMasked}. Leave blank to keep.` : 'OpenAI or Gemini key. Not needed if your main AI key is one of these. Without it, recordings can be watched but are not scored.'}>
             <input type="password" value={transcriptionKey} onChange={(e) => setTranscriptionKey(e.target.value)} placeholder="sk-… or AIza…" className={inputCls} autoComplete="off" />

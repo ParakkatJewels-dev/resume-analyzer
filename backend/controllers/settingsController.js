@@ -58,6 +58,7 @@ const sanitizeSettings = (settings, isAdmin) => {
     whatsappVerifyTokenMasked: mask(waVerify),
     whatsappAppSecretMasked: mask(waSecret),
     whatsappInterviewTemplateName: settings.whatsappInterviewTemplateName || '',
+    whatsappThanksTemplateName: settings.whatsappThanksTemplateName || '',
     googleServiceAccountEmail: serviceAccountEmail(settings.googleServiceAccount),
     remindersEnabled: !!settings.remindersEnabledAt,
     reminderHours: settings.reminderHours || 24,
@@ -152,7 +153,7 @@ exports.updateSettings = async (req, res) => {
       metaAccessToken, metaPageId, metaGraphVersion,
       whatsappAccessToken, whatsappPhoneNumberId, whatsappTemplateName,
       whatsappVerifyToken, whatsappAppSecret,
-      whatsappInterviewTemplateName, googleServiceAccount, transcriptionApiKey,
+      whatsappInterviewTemplateName, whatsappThanksTemplateName, googleServiceAccount, transcriptionApiKey,
     } = req.body;
 
     // Only an Admin may change the AI key/model, the data-retention policy, or the
@@ -161,7 +162,7 @@ exports.updateSettings = async (req, res) => {
       typeof metaAccessToken === 'string' || metaPageId !== undefined || metaGraphVersion !== undefined ||
       typeof whatsappAccessToken === 'string' || whatsappPhoneNumberId !== undefined || whatsappTemplateName !== undefined ||
       typeof whatsappVerifyToken === 'string' || typeof whatsappAppSecret === 'string' ||
-      whatsappInterviewTemplateName !== undefined || typeof googleServiceAccount === 'string' || typeof transcriptionApiKey === 'string';
+      whatsappInterviewTemplateName !== undefined || whatsappThanksTemplateName !== undefined || typeof googleServiceAccount === 'string' || typeof transcriptionApiKey === 'string';
     const touchingAdminOnly =
       typeof aiApiKey === 'string' || typeof aiModel === 'string' || retentionDays !== undefined || touchingMetaWa;
     if (touchingAdminOnly && req.user.role !== 'Admin') {
@@ -225,6 +226,7 @@ exports.updateSettings = async (req, res) => {
     if (typeof whatsappAppSecret === 'string') patch.whatsappAppSecret = AIService.cleanKey(whatsappAppSecret);
 
     if (whatsappInterviewTemplateName !== undefined) patch.whatsappInterviewTemplateName = whatsappInterviewTemplateName;
+    if (whatsappThanksTemplateName !== undefined) patch.whatsappThanksTemplateName = whatsappThanksTemplateName;
     if (typeof googleServiceAccount === 'string') {
       try {
         if (googleServiceAccount.trim()) parseServiceAccount(googleServiceAccount);
@@ -265,6 +267,7 @@ exports.updateSettings = async (req, res) => {
     if (typeof whatsappVerifyToken === 'string') changed.push(patch.whatsappVerifyToken ? 'WhatsApp verify token' : 'WhatsApp verify token cleared');
     if (typeof whatsappAppSecret === 'string') changed.push(patch.whatsappAppSecret ? 'WhatsApp app secret' : 'WhatsApp app secret cleared');
     if (whatsappInterviewTemplateName !== undefined) changed.push('WhatsApp interview template');
+    if (whatsappThanksTemplateName !== undefined) changed.push('WhatsApp thank-you message');
     if (typeof googleServiceAccount === 'string') changed.push(patch.googleServiceAccount ? 'Google service account' : 'Google service account cleared');
     if (typeof transcriptionApiKey === 'string') changed.push(patch.transcriptionApiKey ? 'transcription key' : 'transcription key cleared');
     if (changed.length) {

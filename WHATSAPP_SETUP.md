@@ -158,6 +158,10 @@ person, so nothing is merged or dropped. Check the lead, then use **Resend** on 
 4. In each job, open **Edit → AI video interview** to turn on automatic invites and set the
    minimum score and questions. Or use **Video Interviews → Invite top N**.
 
+5. Optional thank-you: create a third template (Utility) with exactly two body variables,
+   {{1}} greeting and {{2}} role, and enter its name in the same place. It goes out once, within
+   a few minutes, to people who finish every question. It must not promise a result.
+
 Take one interview yourself on an Android phone and an iPhone before inviting candidates.
 
 ---

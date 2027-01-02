@@ -747,6 +747,10 @@ alter table video_interviews add column if not exists reminded_at timestamptz;
 alter table settings add column if not exists reminders_enabled_at timestamptz;
 alter table settings add column if not exists reminder_hours integer not null default 24;
 
+-- One thank-you after a finished interview. An empty message name = off.
+alter table video_interviews add column if not exists thanked_at timestamptz;
+alter table settings add column if not exists whatsapp_thanks_template_name text not null default '';
+
 -- Private links: choosing a meeting time, and answering a job offer.
 create table if not exists candidate_links (
   id           uuid primary key default gen_random_uuid(),

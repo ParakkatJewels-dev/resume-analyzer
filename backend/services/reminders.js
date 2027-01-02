@@ -21,8 +21,8 @@ const run = async (query) => { const { data, error } = await query; if (error) t
 
 // Marked before sending, and only if nobody else has: a crash or a second run can
 // lose a reminder but never send two.
-const claim = async (table, id) => (await run(getClient().from(table)
-  .update({ reminded_at: new Date().toISOString() }).eq('id', id).is('reminded_at', null).select('id'))).length > 0;
+const claim = async (table, id, mark = 'reminded_at') => (await run(getClient().from(table)
+  .update({ [mark]: new Date().toISOString() }).eq('id', id).is(mark, null).select('id'))).length > 0;
 
 async function remindOnce({ now = Date.now() } = {}) {
   const settings = await SettingsRepo.get();
@@ -64,4 +64,28 @@ async function remindOnce({ now = Date.now() } = {}) {
   return result;
 }
 
-module.exports = { remindOnce, isDaytime };
+// One thank-you to people who just answered every question of their interview. Off
+// until its approved message is named in Settings. It says nothing about the result,
+// and is not for someone whose time ran out. Only the last two hours count, so
+// switching it on never messages people who finished earlier.
+async function thankOnce({ now = Date.now() } = {}) {
+  const settings = await SettingsRepo.get();
+  const result = { thanked: 0 };
+  if (!settings.whatsappThanksTemplateName) return result;
+  const done = await run(getClient().from('video_interviews').select('id, candidate_id, job_id, questions, current_question')
+    .in('status', ['submitted', 'completed', 'failed']).gte('submitted_at', new Date(now - 2 * HOUR).toISOString())
+    .is('thanked_at', null).order('submitted_at', { ascending: true }).limit(BATCH));
+  for (const row of done) {
+    if (!row.questions?.length || row.current_question < row.questions.length) continue;
+    const [c] = await run(getClient().from('candidates').select('id, name, email, phone, status, contact_hold')
+      .eq('id', row.candidate_id).is('deleted_at', null).is('withdrawn_at', null));
+    const job = c && await JobRepo.findById(row.job_id);
+    if (!job || c.contact_hold || CLOSED.includes(c.status)) continue;
+    if (!(await claim('video_interviews', row.id, 'thanked_at'))) continue;
+    if (!(await ContactGuard.clearToSend({ _id: c.id, name: c.name, email: c.email, phone: c.phone }))) continue;
+    if ((await WhatsApp.sendInterviewThanks(settings, { toPhone: c.phone, jobTitle: job.title })).sent) result.thanked += 1;
+  }
+  return result;
+}
+
+module.exports = { remindOnce, thankOnce, isDaytime };

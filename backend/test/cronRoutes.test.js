@@ -57,6 +57,7 @@ test('cron calls run only with the Vercel cron secret', async (t) => {
   const leads = t.mock.method(worker, 'leadPollingOnce', async () => {});
   const sheets = t.mock.method(worker, 'sheetPollingOnce', async () => ({}));
   const interviews = t.mock.method(worker, 'interviewsOnce', async () => ({}));
+  const thanks = t.mock.method(require('../services/reminders'), 'thankOnce', async () => { throw new Error('made-up failure'); });
   const previous = process.env.CRON_SECRET;
   t.after(() => {
     if (previous === undefined) delete process.env.CRON_SECRET;
@@ -83,7 +84,7 @@ test('cron calls run only with the Vercel cron secret', async (t) => {
     assert.equal(leads.mock.callCount(), 1);
     assert.equal((await fetch(`${base}/sheets`, { headers: auth })).status, 200);
     assert.equal((await fetch(`${base}/interviews`, { headers: auth })).status, 200);
-    assert.deepEqual([sheets.mock.callCount(), interviews.mock.callCount()], [1, 1]);
+    assert.deepEqual([sheets.mock.callCount(), thanks.mock.callCount(), interviews.mock.callCount()], [1, 1, 1]); // scoring runs even when the thank-yous fail
 
     assert.equal((await fetch(`${base}/toString`, { headers: auth })).status, 404);
     assert.equal((await fetch(`${base}/unknown`, { headers: auth })).status, 404);

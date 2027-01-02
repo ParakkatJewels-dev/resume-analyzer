@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const express = require('express');
 const worker = require('../services/analysisWorker');
+const Reminders = require('../services/reminders');
 
 // Scheduled background work, called by Vercel Cron on the schedules in vercel.json.
 // Each call does one bounded pass and returns, so nothing runs (or is billed)
@@ -8,13 +9,19 @@ const worker = require('../services/analysisWorker');
 // worker.js still runs the same jobs as a long-lived process on other hosts.
 const router = express.Router();
 
+// Thank-yous go first, as scoring can take the whole pass. If they fail, scoring still runs.
+async function thankAndScore() {
+  await Reminders.thankOnce().catch((err) => console.error('[interview] thank-you failed:', err.message));
+  return worker.interviewsOnce();
+}
+
 const TASKS = {
   analysis: () => worker.drainOnce(),
   leads: () => worker.leadPollingOnce(),
   retention: () => worker.retentionOnce(),
   sheets: () => worker.sheetPollingOnce(),
-  interviews: () => worker.interviewsOnce(),
-  reminders: () => require('../services/reminders').remindOnce(),
+  interviews: () => thankAndScore(),
+  reminders: () => Reminders.remindOnce(),
 };
 
 // Vercel sends `Authorization: Bearer $CRON_SECRET` with every cron call.
