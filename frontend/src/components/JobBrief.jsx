@@ -3,7 +3,7 @@ import { Loader2, Mic, Sparkles, Square } from 'lucide-react';
 import api from '../services/api';
 import { canPreview, startPreview, watchLevel } from '../utils/livePreview';
 
-const MAX_SECONDS = 180;
+const MAX_SECONDS = 300; // keeps the recording small enough to send
 const FORMATS = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'];
 const messageOf = (err) => err.response?.data?.message || 'Something went wrong. Check your connection and try again.';
 const btn = 'flex items-center justify-center gap-2 min-h-11 px-4 text-xs font-semibold rounded-xl transition disabled:opacity-40 disabled:cursor-not-allowed';
@@ -12,7 +12,7 @@ const btn = 'flex items-center justify-center gap-2 min-h-11 px-4 text-xs font-s
 // sometimes misheard, and the AI only fills the form: nothing is posted from here.
 const JobBrief = ({ value, onChange, onDraft }) => {
   const [state, setState] = useState(''); // '' | recording | listening | drafting
-  const [left, setLeft] = useState(MAX_SECONDS);
+  const [ending, setEnding] = useState(false); // the limit is close
   const [error, setError] = useState('');
   const [notes, setNotes] = useState(null); // { missing, leftOut } from the last draft
   const [lang, setLang] = useState(() => localStorage.getItem('brief_language') || 'ml-IN');
@@ -32,7 +32,7 @@ const JobBrief = ({ value, onChange, onDraft }) => {
     const ends = Date.now() + MAX_SECONDS * 1000;
     const timer = setInterval(() => {
       const s = Math.ceil((ends - Date.now()) / 1000);
-      setLeft(Math.max(0, s));
+      setEnding(s <= 20);
       if (s <= 0 && recorderRef.current?.state === 'recording') recorderRef.current.stop();
     }, 250);
     return () => clearInterval(timer);
@@ -73,7 +73,7 @@ const JobBrief = ({ value, onChange, onDraft }) => {
       };
       recorderRef.current = recorder;
       recorder.start(1000);
-      setLeft(MAX_SECONDS);
+      setEnding(false);
       setState('recording');
       wordsRef.current = '';
       setWords({ sure: '', guess: '' });
@@ -101,7 +101,6 @@ const JobBrief = ({ value, onChange, onDraft }) => {
 
   const recording = state === 'recording';
   const speaking = recording || state === 'listening';
-  const time = `${Math.floor((MAX_SECONDS - left) / 60)}:${String((MAX_SECONDS - left) % 60).padStart(2, '0')}`;
   const chooseLang = (next) => { setLang(next); localStorage.setItem('brief_language', next); };
   return (
     <section aria-labelledby="brief-title" className="p-4 bg-white dark:bg-darkCard border border-slate-200/60 dark:border-darkBorder rounded-2xl shadow-premium dark:shadow-premium-dark space-y-3">
@@ -118,7 +117,7 @@ const JobBrief = ({ value, onChange, onDraft }) => {
                   {[0.5, 0.8, 1, 0.8, 0.5].map((size, i) => <span key={i} className="w-1 rounded-full bg-rose-600 transition-[height] duration-100" style={{ height: `${Math.max(4, level * size * 24)}px` }} />)}
                 </span>
                 <span>Listening</span>
-                <span className="ml-auto tabular-nums font-normal">{time} of 3:00</span>
+                {ending && <span role="status" className="ml-auto font-normal">Please finish your sentence. You can speak more after this.</span>}
               </>
             ) : <><Loader2 size={16} className="animate-spin" /> Checking your words…</>}
           </div>
