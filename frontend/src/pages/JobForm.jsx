@@ -4,7 +4,8 @@ import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { usePosterExtraction } from '../context/PosterExtractionContext';
 import LocationSearchInput from '../components/LocationSearchInput';
-import InterviewSettingsFields, { defaultInterview } from '../components/InterviewSettingsFields';
+import InterviewSettingsFields, { defaultInterview, toRows } from '../components/InterviewSettingsFields';
+import JobBrief from '../components/JobBrief';
 import { ChevronLeft, Loader2, AlertCircle, Sparkles, UploadCloud, CheckCircle2, X, Plus, Trash2, ClipboardList } from 'lucide-react';
 
 const emptyForm = {
@@ -82,7 +83,7 @@ const JobForm = () => {
             });
             const q = job.quiz && job.quiz.questions ? job.quiz : { timeLimitMinutes: '', questions: [] };
             setQuiz({ timeLimitMinutes: q.timeLimitMinutes || '', questions: q.questions || [] });
-            setInterview({ ...defaultInterview, ...job.interviewConfig, questions: (job.interviewConfig?.questions || []).join('\n') });
+            setInterview({ ...defaultInterview, ...job.interviewConfig, questions: toRows(job.interviewConfig?.questions || []) });
           } else {
             setError('Job not found.');
           }
@@ -183,6 +184,19 @@ const JobForm = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [poster.status, poster.result, poster.error, loading, isEdit]);
 
+  const splitList = (text) => text.split(',').map((s) => s.trim()).filter(Boolean);
+
+  // The AI's draft replaces what is in the form, but never with an empty value.
+  const applyDraft = (d, mustHaves = []) => {
+    if (formData.description.trim() && !window.confirm('Replace the job details in the form with the new ones?')) return false;
+    const filled = Object.fromEntries(Object.entries(d)
+      .map(([key, value]) => [key, Array.isArray(value) ? value.join(', ') : value])
+      .filter(([key, value]) => key in emptyForm && value));
+    setFormData((prev) => ({ ...prev, ...filled }));
+    if (mustHaves.length) setInterview((i) => (i.mustHaves.length ? i : { ...i, mustHaves }));
+    return true;
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     setSaving(true);
@@ -197,7 +211,7 @@ const JobForm = () => {
           timeLimitMinutes: quiz.timeLimitMinutes ? Number(quiz.timeLimitMinutes) : null,
           questions: quiz.questions,
         },
-        interviewConfig: { ...interview, questions: interview.questions.split('\n') },
+        interviewConfig: { ...interview, questions: interview.questions.map(({ text, points, seconds }) => ({ text, points, seconds })) },
       };
       const res = isEdit ? await api.put(`/jobs/${id}`, payload) : await api.post('/jobs', payload);
       if (res.data.success) {
@@ -290,6 +304,8 @@ const JobForm = () => {
         </div>
       )}
 
+      <JobBrief value={interview.brief} onChange={(change) => setInterview((i) => ({ ...i, brief: change(i.brief) }))} onDraft={applyDraft} />
+
       <form
         onSubmit={handleSubmit}
         className="p-4 bg-white dark:bg-darkCard border border-slate-200/60 dark:border-darkBorder rounded-2xl shadow-premium dark:shadow-premium-dark space-y-3"
@@ -334,7 +350,7 @@ const JobForm = () => {
         <div className="grid grid-cols-3  gap-4">
           <div className="space-y-1 col-span-2">
             <label className={labelClass}>Salary Range</label>
-            <input type="text" name="salaryRange" value={formData.salaryRange} onChange={handleInputChange} placeholder="e.g. $120,000 - $150,000" className={inputClass} />
+            <input type="text" name="salaryRange" value={formData.salaryRange} onChange={handleInputChange} placeholder="e.g. ₹25,000 - ₹35,000 a month" className={inputClass} />
           </div>
           <div className="space-y-1">
             <label className={labelClass}>Openings</label>
@@ -458,7 +474,10 @@ const JobForm = () => {
           )}
         </div>
 
-        <InterviewSettingsFields value={interview} onChange={setInterview} />
+        <InterviewSettingsFields
+          value={interview} onChange={setInterview}
+          job={{ title: formData.title, experience: formData.experience, description: formData.description, requiredSkills: splitList(formData.requiredSkills) }}
+        />
 
         {/* Actions */}
         <div className="flex items-center justify-end space-x-3 pt-4 border-t border-slate-100 dark:border-darkBorder">

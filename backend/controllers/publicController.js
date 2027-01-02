@@ -5,6 +5,7 @@ const SettingsRepo = require('../models/settingsRepo');
 const ParserService = require('../services/parserService');
 const AIService = require('../services/aiService');
 const StorageService = require('../services/storageService');
+const { checkMustHaves, publicMustHaves } = require('../utils/mustHaves');
 const { scoreQuiz } = require('../services/quizScoring');
 const { issueQuizTicket, readQuizTicket } = require('../utils/quizTicket');
 const CandidateMatcher = require('../services/candidateMatcher');
@@ -200,6 +201,9 @@ exports.apply = async (req, res) => {
           .map((a) => ({ question: clip(a.question, 2000), answer: clip(a.answer, 5000) }));
       }
     } catch (_) { /* ignore malformed answers */ }
+    const required = checkMustHaves(job.interviewConfig?.mustHaves, req.body.mustHaves);
+    if (!required) return res.status(400).json({ success: false, message: 'Please answer all the questions about the job. If you don’t see them, refresh this page.' });
+    screeningAnswers.push(...required);
 
     // 2b) Parse + validate the quiz, then score it (MCQ auto-graded server-side).
     //     Screening answers stay OPTIONAL ("Additional Screening"); the quiz is
@@ -361,13 +365,14 @@ exports.getLeadByToken = async (req, res) => {
       return res.status(404).json({ success: false, message: 'This link is invalid or has expired.' });
     }
     let jobTitle = 'a role';
+    let mustHaves = [];
     try {
       const job = await JobRepo.findById(lead.jobId);
-      if (job) jobTitle = job.title;
+      if (job) { jobTitle = job.title; mustHaves = publicMustHaves(job.interviewConfig?.mustHaves); }
     } catch (_) { /* non-fatal */ }
     return res.json({
       success: true,
-      data: { jobTitle, alreadySubmitted: isLeadAlreadySubmitted(lead) },
+      data: { jobTitle, mustHaves, alreadySubmitted: isLeadAlreadySubmitted(lead) },
     });
   } catch (error) {
     console.error('Lead token lookup error:', error);
@@ -439,6 +444,9 @@ exports.submitLeadResume = async (req, res) => {
     if (req.body?.consent !== 'true') {
       return res.status(400).json({ success: false, message: 'Please tick the consent box first. If you don’t see one, refresh this page.' });
     }
+    const leadJob = await JobRepo.findById(lead.jobId);
+    const required = checkMustHaves(leadJob?.interviewConfig?.mustHaves, req.body.mustHaves);
+    if (!required) return res.status(400).json({ success: false, message: 'Please answer all the questions. If you don’t see them, refresh this page.' });
     let stored;
     try {
       stored = await StorageService.uploadResume(req.file.buffer, req.file.originalname);
@@ -447,7 +455,7 @@ exports.submitLeadResume = async (req, res) => {
       return res.status(502).json({ success: false, message: 'We could not store your résumé. Please try again.' });
     }
     // Attach + requeue for AI analysis (worker picks up analysis_status='pending').
-    const updated = await CandidateRepo.attachResumeByToken(req.params.token, stored.url);
+    const updated = await CandidateRepo.attachResumeByToken(req.params.token, stored.url, required.length ? [...(lead.screeningAnswers || []), ...required] : undefined);
     if (!updated) return res.status(404).json({ success: false, message: 'This link is invalid or has expired.' });
     return res.json({
       success: true,

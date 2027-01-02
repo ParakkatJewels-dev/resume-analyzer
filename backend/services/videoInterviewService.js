@@ -16,9 +16,14 @@ const WhatsApp = require('./whatsappService');
 const ContactGuard = require('./contactGuard');
 const EmailService = require('./emailService');
 const { _appBaseUrl: appBaseUrl } = require('./leadIngestion');
-const { normalizeConfig, createToken, summarizeIntegrity, lostAnswers } = require('../utils/interviewRules');
+const { missesMustHave, meetsAll } = require('../utils/mustHaves');
+const { MAX_QUESTIONS, normalizeConfig, createToken, summarizeIntegrity, lostAnswers } = require('../utils/interviewRules');
 
 const withTimeout = require('../utils/withTimeout');
+
+// Asked as it is when no follow-up can be written in time.
+const FOLLOW_UP = { text: 'Please tell us more about one thing you said today.', translation: 'ഇന്ന് നിങ്ങൾ പറഞ്ഞ ഒരു കാര്യത്തെക്കുറിച്ച് കുറച്ചുകൂടി പറയാമോ?' };
+const FOLLOW_UP_WAIT_MS = 40000;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_ATTEMPTS = 4;
@@ -58,6 +63,7 @@ async function autoInvite(candidateId, job) {
   if (!config.enabled || job.status !== 'Active') return null;
   const candidate = await CandidateRepo.findByIdApi(candidateId);
   if (!candidate || candidate.analysisStatus !== 'completed' || candidate.withdrawnAt) return null;
+  if (missesMustHave(candidate.screeningAnswers) || !meetsAll(config.mustHaves, candidate.screeningAnswers)) return null; // a recruiter decides, and can still invite
   if (CLOSED_STATUSES.includes(candidate.status)) return null;
   if ((candidate.aiAnalysis?.overallScore || 0) < config.minScore) return null;
   return invite(candidate, null);
@@ -72,7 +78,7 @@ async function inviteTop(job, count, actor) {
     const already = await Repo.candidateIdsWithInterview(job._id, data.map((c) => c._id));
     for (const c of data) {
       if (invited >= count) break;
-      if (already.has(c._id) || c.analysisStatus === 'needs_review' || c.withdrawnAt || CLOSED_STATUSES.includes(c.status)) continue;
+      if (already.has(c._id) || c.analysisStatus === 'needs_review' || c.withdrawnAt || missesMustHave(c.screeningAnswers) || CLOSED_STATUSES.includes(c.status)) continue;
       if (await invite(c, actor)) invited += 1;
     }
     if (data.length < pageSize) break;
@@ -95,6 +101,34 @@ async function sendNewLink(row) {
   return updated;
 }
 
+// A call or another app cut off the answer. The question has been seen, so it is
+// dropped and the next spare takes its place, with its own full time. The old
+// question is kept for staff. Returns null when no spare is left, or when the
+// interview changed in the meantime. `seen` is how many replacements the page
+// knows of, so a repeated request after a lost reply does not use up a spare.
+async function replaceQuestion(row, index, seen) {
+  const config = { ...row.config };
+  const replaced = config.replaced || [];
+  if (seen === replaced.length - 1 && replaced.at(-1).index === index) {
+    await Repo.removeUnfinishedAnswer(row.id, index); // in case only this step failed
+    return row;
+  }
+  const [next, ...spares] = config.spares || [];
+  if (!next || seen !== replaced.length) return null;
+  const put = (list, value) => row.questions.map((_, i) => (i === index ? value : list?.[i] ?? ''));
+  const updated = await Repo.update(row.id, {
+    questions: put(row.questions, next.text),
+    config: {
+      ...config, spares, guides: put(config.guides, next.points), translations: put(config.translations, next.translation || ''), seconds: put(config.seconds, next.seconds || 0),
+      replaced: [...replaced, { index, question: row.questions[index] }],
+    },
+  }, { status: 'in_progress', current_question: index, updated_at: row.updated_at });
+  if (!updated) return null;
+  await Repo.removeUnfinishedAnswer(row.id, index);
+  await Repo.addEvents([{ interview_id: row.id, question_index: index, type: 'replaced', duration_ms: 0 }]);
+  return updated;
+}
+
 async function sendInvite(row) {
   const [settings, job, candidate] = await Promise.all([
     SettingsRepo.get(), JobRepo.findById(row.job_id), CandidateRepo.findByIdApi(row.candidate_id),
@@ -106,7 +140,26 @@ async function sendInvite(row) {
   let { questions, config } = row;
   if (!questions.length) {
     config = normalizeConfig(job.interviewConfig);
-    questions = await InterviewAi.buildQuestions(settings, job, candidate, config);
+    const built = await InterviewAi.buildQuestions(settings, job, candidate, config);
+    const asked = [...built.questions];
+    const followUpIndex = config.followUp && asked.length > 1 && asked.length < MAX_QUESTIONS ? asked.length : null;
+    if (followUpIndex !== null) asked.push({ text: FOLLOW_UP.text, points: '', seconds: 0 });
+    let translations = [];
+    if (config.language !== 'en') {
+      const all = [...asked, ...built.spares].map((q) => q.text);
+      const done = await InterviewAi.translateQuestions(settings, all).catch((err) => {
+        console.error('[interview] translation unavailable, asking in English:', err.message);
+        return null;
+      });
+      if (done) {
+        translations = done.slice(0, asked.length);
+        if (followUpIndex !== null) translations[followUpIndex] = FOLLOW_UP.translation;
+        built.spares.forEach((q, i) => { q.translation = done[asked.length + i]; });
+      } else config.language = 'en';
+    }
+    questions = asked.map((q) => q.text);
+    // Per question, in the same order as `questions`.
+    config = { ...config, translations, followUpIndex, guides: asked.map((q) => q.points), seconds: asked.map((q) => q.seconds), spares: built.spares, replaced: [] };
     await Repo.update(row.id, { questions, config });
   }
 
@@ -141,12 +194,56 @@ async function sendInvite(row) {
 // the next run carries on from there.
 const MIN_RECORDING_BYTES = 1000;
 
+// Write down one recorded answer, and note anything a reviewer should look at.
+// Saved straight away, so a retry never pays for the same answer twice.
+async function readAnswer(settings, row, answer) {
+  const recording = await Storage.download(answer.video_path);
+  // A broken recorder can leave a few bytes: nothing to send to the AI.
+  if (recording.buffer.length < MIN_RECORDING_BYTES) {
+    await Repo.updateAnswer(row.id, answer.question_index, { transcript: '' });
+    return { transcript: '', noticed: [] };
+  }
+  const signs = row.config?.checkRecording ? [] : undefined;
+  const transcript = await InterviewAi.transcribe(settings, { ...recording, signs });
+  await Repo.updateAnswer(row.id, answer.question_index, { transcript });
+  const noticed = (signs || []).map(({ type, atMs }) => ({ interview_id: row.id, question_index: answer.question_index, type, duration_ms: 0, at_ms: atMs }));
+  if (noticed.length) await Repo.addEvents(noticed);
+  return { transcript, noticed };
+}
+
+// Just before the last question is shown, write it from what the person said in
+// their longest answer. Whatever goes wrong, the standard question is asked.
+async function prepareFollowUp(row) {
+  const index = row.config?.followUpIndex;
+  if (!Number.isInteger(index) || row.current_question !== index || row.config.followUpDone) return row;
+  if ((row.config.replaced || []).some((r) => r.index === index) || await Repo.findAnswer(row.id, index)) return row;
+  try {
+    return await withTimeout((async () => {
+      const [settings, job, answers] = await Promise.all([SettingsRepo.get(), JobRepo.findById(row.job_id), Repo.listAnswers(row.id)]);
+      const [answer] = answers.filter((a) => a.video_path && a.completed_at).sort((a, b) => (b.duration_ms || 0) - (a.duration_ms || 0));
+      if (!answer || !job || !InterviewAi.transcriptionTarget(settings)) return row;
+      const transcript = answer.transcript ?? (await readAnswer(settings, row, answer)).transcript;
+      if (!transcript) return row;
+      const next = await InterviewAi.writeFollowUp(settings, job, { question: row.questions[answer.question_index], transcript, language: row.config.language });
+      if (!next) return row;
+      const put = (list, value) => row.questions.map((_, i) => (i === index ? value : list?.[i] ?? ''));
+      const updated = await Repo.update(row.id, {
+        questions: put(row.questions, next.text),
+        config: { ...row.config, followUpDone: true, guides: put(row.config.guides, next.points), translations: put(row.config.translations, next.translation) },
+      }, { status: 'in_progress', current_question: index, updated_at: row.updated_at });
+      return updated || row;
+    })(), FOLLOW_UP_WAIT_MS, 'The follow-up took too long.');
+  } catch (err) {
+    console.error('[interview] follow-up unavailable, asking the standard one:', err.message);
+    return row;
+  }
+}
+
 async function evaluateInterview(row, { shouldStop = () => false } = {}) {
   const [settings, job, answers, events] = await Promise.all([
     SettingsRepo.get(), JobRepo.findById(row.job_id), Repo.listAnswers(row.id), Repo.listEvents(row.id),
   ]);
-  const integrity = summarizeIntegrity(events, answers);
-  const finish = (patch) => requeue(row.id, 'completed', { integrity, evaluated_at: new Date().toISOString(), ...patch }, { status: 'submitted' });
+  const finish = (patch) => requeue(row.id, 'completed', { integrity: summarizeIntegrity(events, answers), evaluated_at: new Date().toISOString(), ...patch }, { status: 'submitted' });
 
   if (!InterviewAi.transcriptionTarget(settings)) {
     return finish({ score: null, evaluation: {}, last_error: 'Not scored: add an OpenAI or Gemini key for transcription in Settings, then choose Score again. The recordings can be watched now.' });
@@ -157,17 +254,15 @@ async function evaluateInterview(row, { shouldStop = () => false } = {}) {
     let transcript = answer.transcript;
     if (transcript === null && answer.video_path) {
       if (shouldStop()) return 'paused';
-      const recording = await Storage.download(answer.video_path);
-      // A broken recorder can leave a few bytes: nothing to send to the AI.
-      transcript = recording.buffer.length < MIN_RECORDING_BYTES ? '' : await InterviewAi.transcribe(settings, recording);
-      // Saved one by one, so a retry never pays for the same answer twice.
-      await Repo.updateAnswer(row.id, answer.question_index, { transcript });
+      const read = await readAnswer(settings, row, answer);
+      transcript = read.transcript;
+      events.push(...read.noticed);
     }
     transcripts[answer.question_index] = transcript || '';
   }
   if (shouldStop()) return 'paused';
   const lost = lostAnswers(events, transcripts);
-  const result = await InterviewAi.evaluate(settings, job, row.questions, transcripts, lost);
+  const result = await InterviewAi.evaluate(settings, job, row.questions, transcripts, lost, row.config?.guides);
   if (lost.length) {
     result.last_error = `Question ${lost.map((i) => i + 1).join(', ')} could not be recorded because of a camera or microphone problem, so it is not counted in the score. Ask the candidate again before you decide.`;
   }
@@ -226,6 +321,6 @@ async function sweep() {
 }
 
 module.exports = {
-  linkFor, sendNewLink, invite, autoInvite, inviteTop, requeue, sweep,
+  linkFor, sendNewLink, replaceQuestion, prepareFollowUp, invite, autoInvite, inviteTop, requeue, sweep,
   handleInvite, handleEvaluation, sendInvite, evaluateInterview,
 };

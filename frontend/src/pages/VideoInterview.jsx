@@ -1,11 +1,13 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useParams } from 'react-router-dom';
 import {
-  Loader2, CheckCircle2, AlertCircle, Clock, Mic, Video, Eye, ShieldCheck, RefreshCw, Square, Check,
+  Loader2, CheckCircle2, AlertCircle, Clock, Mic, Video, Volume2, Eye, ShieldCheck, RefreshCw, Square, Check,
 } from 'lucide-react';
 import api from '../services/api';
 import usePageTitle from '../hooks/usePageTitle';
 import { Proctor } from '../utils/proctor';
+import Interviewer from '../components/Interviewer';
+import { canSpeak, speak, stopVoice, unlockVoice } from '../utils/interviewerVoice';
 
 // Candidate-facing video interview. The signed link (sent by WhatsApp or email)
 // is the credential. Questions are revealed one at a time by the server, which
@@ -21,6 +23,7 @@ const MIN_ANSWER_MS = 3000; // less than this left = time is up
 const STOP_WAIT_MS = 4000; // how long the browser may take to close a recording
 const FIRST_DATA_MS = 3000; // a healthy recorder delivers its first part within this
 const MIN_BYTES = 4000; // less than half a second of sound: a broken recorder can still send a few bytes
+const INTERRUPTED_MS = 4000; // silence this long is a call or another app, not a hiccup
 const RECOVER_MIN_MS = 10000; // less time left than this is not worth a second try
 
 const canRecord = () => Boolean(navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
@@ -35,6 +38,10 @@ const openCamera = async () => {
   // Some phones report a new microphone as muted for a moment.
   for (let i = 0; i < 15 && !micWorks(stream); i++) await new Promise((done) => setTimeout(done, 100));
   return stream;
+};
+// Computers only: phones have no useful full screen for a web page.
+const goFullscreen = () => {
+  if (window.matchMedia('(pointer: fine)').matches && !document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
 };
 const messageOf = (err, fallback) => err.response?.data?.message || fallback;
 const clock = (ms) => {
@@ -61,11 +68,13 @@ const VideoInterview = () => {
   const [sessionId] = useState(() => crypto.randomUUID());
   const send = useCallback((path, body = {}) => api.post(`${base}${path}`, { ...body, sessionId }), [base, sessionId]);
 
-  // loading | invalid | offline | used | expired | done | welcome | check | ready | prep | recording | saving | saveError
+  // loading | invalid | offline | used | expired | done | welcome | check | ready | prep | recording | saving | saveError | replacing | replaceError
   const [phase, setPhase] = useState('loading');
   const [info, setInfo] = useState(null);
   const [index, setIndex] = useState(0);
   const [question, setQuestion] = useState('');
+  const [language, setLanguage] = useState('en'); // which wording of each question to show
+  const [speaking, setSpeaking] = useState(false);
   const [left, setLeft] = useState(0);
   const [progress, setProgress] = useState(0);
   const [consent, setConsent] = useState(false);
@@ -77,6 +86,7 @@ const VideoInterview = () => {
   const [tracking, setTracking] = useState('loading');
   const [finishing, setFinishing] = useState(false);
   const [confirming, setConfirming] = useState(false); // asked to finish, not yet sure
+  const [swapped, setSwapped] = useState(-1); // the question number that was just replaced
   const [live, setLive] = useState(false); // the recorder has delivered something
 
   const videoRef = useRef(null);
@@ -85,6 +95,8 @@ const VideoInterview = () => {
   const recordingRef = useRef(null); // { stop } while an answer is being recorded
   const recoveredRef = useRef(-1); // the question that already had its second try
   const formatRef = useRef(0); // which video format to try first
+  const replacedRef = useRef(0); // questions swapped after an interruption, as this page knows
+  const hearingRef = useRef({ tick: 0, lostAt: null }); // when the microphone was last known to work
   const answerRef = useRef(null); // { blob, type, durationMs } kept until it is saved
 
   const load = useCallback(async () => {
@@ -93,6 +105,7 @@ const VideoInterview = () => {
       const { data } = await api.get(base);
       const d = data.data;
       setInfo(d);
+      setLanguage(d.language === 'ml' ? 'ml' : 'en');
       setIndex(d.currentQuestion);
       setPhase({ done: 'done', expired: 'expired', used: 'used' }[d.state] || 'welcome');
     } catch (err) {
@@ -104,12 +117,13 @@ const VideoInterview = () => {
 
   // Release the camera when leaving the page.
   useEffect(() => () => {
+    stopVoice();
     proctorRef.current?.destroy();
     recordingRef.current?.stop();
     streamRef.current?.getTracks().forEach((t) => t.stop());
   }, []);
 
-  const active = ['prep', 'recording', 'saving', 'saveError'].includes(phase);
+  const active = ['prep', 'recording', 'saving', 'saveError', 'replacing', 'replaceError'].includes(phase);
   useEffect(() => {
     if (!active) return undefined;
     const warn = (e) => { e.preventDefault(); e.returnValue = ''; };
@@ -135,7 +149,7 @@ const VideoInterview = () => {
     setCamera('off');
     setHeard(false);
     setWaited(false);
-    if (recordingRef.current) recordingRef.current.stop();
+    if (recordingRef.current) recordingRef.current.stop(true);
     else setPhase((p) => (p === 'ready' ? 'check' : p));
   }, []);
 
@@ -147,6 +161,14 @@ const VideoInterview = () => {
         if (streamRef.current === stream) deviceLost(track.kind === 'audio' ? 'mic_lost' : 'camera_lost');
       });
     }
+    // A phone call mutes the microphone, and may freeze the page until it is over.
+    const mic = stream.getAudioTracks()[0];
+    mic?.addEventListener('mute', () => { hearingRef.current.lostAt ??= hearingRef.current.tick; });
+    mic?.addEventListener('unmute', () => {
+      const { lostAt } = hearingRef.current;
+      if (recordingRef.current && streamRef.current === stream && lostAt && performance.now() - lostAt >= INTERRUPTED_MS) deviceLost('mic_lost');
+      else hearingRef.current.lostAt = null;
+    });
     attachVideo(videoRef.current);
   }, [attachVideo, deviceLost]);
 
@@ -197,6 +219,7 @@ const VideoInterview = () => {
   }, [phase, camera]);
 
   const begin = async () => {
+    goFullscreen();
     setBusy(true);
     setError('');
     try {
@@ -218,6 +241,7 @@ const VideoInterview = () => {
       proctorRef.current?.destroy();
       streamRef.current?.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
       setPhase('done');
       return;
     }
@@ -226,6 +250,30 @@ const VideoInterview = () => {
   };
 
   const complete = async (i, body) => (await send(`/questions/${i}/complete`, body)).data.data;
+
+  // A call or another app cut the answer off: drop this question and ask another.
+  const replace = async () => {
+    setPhase('replacing');
+    setError('');
+    try {
+      await proctorRef.current?.stop(); // what happened belongs to the old question
+      const { data } = await send(`/questions/${index}/replace`, { seen: replacedRef.current });
+      replacedRef.current = data.data.replaced;
+      answerRef.current = null;
+      setQuestion('');
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+      setCamera('off');
+      setHeard(false);
+      setWaited(false);
+      setSwapped(index);
+      setPhase('check');
+    } catch (err) {
+      if (err.response?.status === 410) load();
+      else if (err.response?.status === 409) retryOrSave(); // no other question left
+      else setPhase('replaceError');
+    }
+  };
 
   const save = async () => {
     setPhase('saving');
@@ -259,7 +307,7 @@ const VideoInterview = () => {
 
   // The recording is over. With nothing usable in it and time left, the person
   // gets one more try at the same question, after checking the microphone.
-  const saveOrRetry = () => {
+  const retryOrSave = () => {
     const canRetry = !answerRef.current && recoveredRef.current !== index
       && timing.current.ends - performance.now() > RECOVER_MIN_MS;
     if (!canRetry) { saveRef.current(); return; }
@@ -268,6 +316,13 @@ const VideoInterview = () => {
     setQuestion('');
     setError('We could not hear you. Close other apps that may be using the microphone, turn it on again and continue. You will get the same question, and its time is still running.');
     setPhase('check');
+  };
+
+  // `heardMs`: how long the person could be heard before an interruption. Someone
+  // who was nearly done keeps the answer.
+  const saveOrRetry = (interrupted = false, heardMs = 0) => {
+    if (!answerRef.current || (interrupted && heardMs < 0.8 * limitRef.current)) replaceRef.current();
+    else retryOrSave();
   };
 
   // One recording of some tracks. `last` is when it last delivered anything.
@@ -294,6 +349,8 @@ const VideoInterview = () => {
     const stream = streamRef.current;
     const began = performance.now();
     let endedAt = null;
+    let interrupted = false;
+    hearingRef.current = { tick: began, lostAt: null };
     let waiting = null;
     let finished = false;
     const hasData = () => parts.some((part) => part.bytes >= MIN_BYTES);
@@ -325,15 +382,17 @@ const VideoInterview = () => {
         setHeard(false);
         setWaited(false);
       }
-      saveOrRetry();
+      saveOrRetry(interrupted, (hearingRef.current.lostAt ?? endedAt ?? performance.now()) - began);
     };
     const stopParts = () => parts.forEach(({ recorder }) => {
       try { if (recorder.state !== 'inactive') recorder.stop(); } catch { /* the timeout saves it */ }
     });
     // A recorder can be paused by the browser, or never confirm that it stopped.
     // The answer is saved from the parts received so far, whatever it does.
-    const stop = () => {
+    // `lost`: the camera or microphone went away, rather than the person finishing.
+    const stop = (lost = false) => {
       if (finished || waiting) return;
+      interrupted = lost;
       endedAt = performance.now();
       setFinishing(true);
       waiting = setTimeout(finish, STOP_WAIT_MS);
@@ -343,7 +402,7 @@ const VideoInterview = () => {
     // camera and microphone, and give the lost time back.
     const firstData = setTimeout(async () => {
       if (finished || waiting || hasData()) return;
-      if (attempt > 1) { stop(); return; }
+      if (attempt > 1) { stop(true); return; }
       finished = true;
       recordingRef.current = null;
       formatRef.current = (formatRef.current + 1) % FORMATS.length;
@@ -368,6 +427,8 @@ const VideoInterview = () => {
 
   // After the time to prepare. The camera or microphone may have gone meanwhile.
   const beginRecording = async () => {
+    stopVoice(); // never in the recording
+    setSpeaking(false);
     try {
       if (!micWorks(streamRef.current)) {
         const began = performance.now();
@@ -386,10 +447,17 @@ const VideoInterview = () => {
   const saveRef = useRef(save);
   const recordRef = useRef(record);
   const beginRef = useRef(beginRecording);
-  useEffect(() => { saveRef.current = save; recordRef.current = record; beginRef.current = beginRecording; });
+  const replaceRef = useRef(replace);
+  useEffect(() => { saveRef.current = save; replaceRef.current = replace; recordRef.current = record; beginRef.current = beginRecording; });
 
   const timing = useRef({ prepEnds: 0, ends: 0 });
+  const limitRef = useRef(0); // time allowed for this answer
+  // Malayalam script is read by the Malayalam voice, anything else by the English one.
+  const voiceLanguage = (text) => (/[\u0D00-\u0D7F]/.test(text) ? 'ml' : 'en');
+  const readAloud = (text) => speak(text, voiceLanguage(text), setSpeaking);
   const showQuestion = async () => {
+    goFullscreen();
+    if (info.interviewer) unlockVoice();
     setBusy(true);
     setError('');
     if (!micWorks(streamRef.current)) { // before the question is shown, so no time is lost
@@ -405,12 +473,15 @@ const VideoInterview = () => {
       const { data } = await send(`/questions/${index}/start`);
       const began = performance.now() - data.data.elapsedMs;
       const prepEnds = began + info.prepSeconds * 1000;
-      timing.current = { prepEnds, ends: prepEnds + info.answerSeconds * 1000 };
-      setQuestion(data.data.question);
+      timing.current = { prepEnds, ends: prepEnds + data.data.answerSeconds * 1000 };
+      limitRef.current = data.data.answerSeconds * 1000;
+      const shown = language === 'ml' && data.data.translation ? data.data.translation : data.data.question;
+      setQuestion(shown);
       proctorRef.current?.watch(index);
       if (timing.current.ends - performance.now() < MIN_ANSWER_MS) { await save(); return; }
       setLeft(prepEnds - performance.now());
       setPhase('prep');
+      if (info.interviewer && info.prepSeconds) readAloud(shown);
     } catch (err) {
       if (err.response?.status === 410) load();
       else setError(messageOf(err, 'Could not load the question. Check your connection and try again.'));
@@ -422,10 +493,15 @@ const VideoInterview = () => {
     const tick = () => {
       const remaining = (phase === 'prep' ? timing.current.prepEnds : timing.current.ends) - performance.now();
       setLeft(remaining);
+      const hearing = hearingRef.current;
+      const now = performance.now();
+      // No tick for a while: the page was frozen, as during a call.
+      if (phase === 'recording' && now - hearing.tick > INTERRUPTED_MS && !micWorks(streamRef.current)) hearing.lostAt ??= hearing.tick;
+      if (micWorks(streamRef.current)) hearing.tick = now;
       if (remaining > 0) return;
       clearInterval(timer);
       if (phase === 'recording') {
-        recordingRef.current?.stop();
+        recordingRef.current?.stop(hearing.lostAt !== null || !micWorks(streamRef.current));
       } else beginRef.current();
     };
     const timer = setInterval(tick, 200);
@@ -479,7 +555,7 @@ const VideoInterview = () => {
   }
 
   if (phase === 'welcome') {
-    const minutes = Math.ceil((info.questionCount * (info.prepSeconds + info.answerSeconds)) / 60) + 2;
+    const minutes = Math.ceil(info.totalSeconds / 60) + 2;
     return (
       <Shell>
         <Card>
@@ -488,11 +564,25 @@ const VideoInterview = () => {
             This is your video interview for <strong>{info.jobTitle}</strong>. It takes about {minutes} minutes. Please finish it by{' '}
             {new Date(info.expiresAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}.
           </p>
+          {info.language === 'choice' && (
+            <fieldset className="mt-5">
+              <legend className="text-sm font-semibold">Show the questions in</legend>
+              <div className="grid grid-cols-2 gap-3 mt-2">
+                {[['en', 'English'], ['ml', 'മലയാളം']].map(([value, label]) => (
+                  <label key={value} className={`min-h-12 flex items-center justify-center gap-2 border text-sm font-semibold cursor-pointer ${language === value ? 'border-[#8a6d3f] bg-[#8a6d3f]/10' : 'luxury-border-thin'}`}>
+                    <input type="radio" name="language" value={value} checked={language === value} onChange={() => setLanguage(value)} className="accent-[#8a6d3f]" /> {label}
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+          )}
           <ul className="text-sm leading-relaxed mt-5 space-y-3">
+            {info.interviewer && <Rule icon={Volume2}>An AI interviewer asks the questions. No person is watching live. You can answer in Malayalam or English.</Rule>}
             <Rule icon={Video}>{info.questionCount} questions, shown one at a time. Answer by speaking to the camera.</Rule>
             <Rule icon={Clock}>
               {info.prepSeconds ? `You get ${info.prepSeconds} seconds to read each question. ` : ''}Recording then starts by itself, for up to {info.answerSeconds} seconds. Each question can be answered once.
             </Rule>
+            <Rule icon={Mic}>Turn on Do Not Disturb if you can. If a call interrupts an answer, you will get a different question.</Rule>
             <Rule icon={AlertCircle}><strong>This link can be started only once.</strong> After you start, do not close or refresh this page.</Rule>
             <Rule icon={Eye}>Stay on this page, and be alone in a quiet, bright place. It is fine to look around while you think.</Rule>
           </ul>
@@ -501,7 +591,7 @@ const VideoInterview = () => {
             <p className="mt-2">
               Your video and voice are recorded and shared with our hiring team. AI turns your answers into text and suggests a score. During the
               interview, your browser checks whether you leave the page, look away, or have someone with you. That check runs on your own device and only
-              notes such as “looked away for 5 seconds” are sent to us. A person reviews the result.
+              notes such as “looked away for 5 seconds” are sent to us.{info.checksRecording && ' AI also checks the recording for other voices, a phone or notes, and reading aloud.'} A person reviews the result.
             </p>
             <label className="flex items-start gap-3 mt-4 cursor-pointer">
               <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} className="mt-0.5 h-5 w-5 shrink-0 accent-[#8a6d3f]" />
@@ -525,6 +615,11 @@ const VideoInterview = () => {
       <Shell>
         <Card>
           <h2 className="text-xl font-semibold">Check your camera and microphone</h2>
+          {swapped === index && (
+            <p role="status" className="text-sm leading-relaxed mt-3 p-3 border luxury-border-thin">
+              <strong>Your answer was interrupted, perhaps by a call.</strong> That question is dropped and will not count. When you are ready, turn on your camera and microphone to get a different question. There is no hurry.
+            </p>
+          )}
           {index > 0 && <p className="text-sm mt-2">You will continue from question {index + 1} of {info.questionCount}.</p>}
           {camera === 'on' ? (
             <>
@@ -541,7 +636,7 @@ const VideoInterview = () => {
                 <CheckRow ok={heard}>{heard ? 'Microphone is working' : 'Say “hello” to test your microphone'}</CheckRow>
               </ul>
               <Button onClick={begin} disabled={busy || !((heard && faceOk) || waited)} className="mt-6">
-                {busy && <Loader2 size={16} className="animate-spin" />} {index > 0 ? 'Continue interview' : 'Start interview'}
+                {busy && <Loader2 size={16} className="animate-spin" />} {index > 0 || swapped === 0 ? 'Continue interview' : 'Start interview'}
               </Button>
               <p className="text-[13px] text-center mt-3">After you start, do not close or refresh this page.</p>
             </>
@@ -564,13 +659,26 @@ const VideoInterview = () => {
       <Shell>
         <Card>
           <Step index={index} count={info.questionCount} />
-          <h2 className="text-xl font-semibold mt-3">{index === 0 ? 'Ready for the first question?' : 'Answer saved. Ready for the next one?'}</h2>
+          <h2 className="text-xl font-semibold mt-3">{swapped === index ? 'Ready for the new question?' : index === 0 ? 'Ready for the first question?' : 'Answer saved. Ready for the next one?'}</h2>
           <p className="text-sm leading-relaxed mt-2">
             The time starts when you press the button.{' '}
             {info.prepSeconds ? `You will have ${info.prepSeconds} seconds to read, then recording starts by itself.` : 'Recording starts straight away.'}
           </p>
-          <Button onClick={showQuestion} disabled={busy} className="mt-6">{busy && <Loader2 size={16} className="animate-spin" />} Show question {index + 1}</Button>
+          <Button onClick={showQuestion} disabled={busy} className="mt-6">{busy && <Loader2 size={16} className="animate-spin" />} {busy ? 'Preparing your question…' : `Show question ${index + 1}`}</Button>
           <ErrorText>{error}</ErrorText>
+        </Card>
+      </Shell>
+    );
+  }
+
+  if (phase === 'replacing' || phase === 'replaceError') {
+    return (
+      <Shell>
+        <Card>
+          <Step index={index} count={info.questionCount} />
+          <h2 role="status" className="text-xl font-semibold mt-3">Your answer was interrupted</h2>
+          <p className="text-sm leading-relaxed mt-2">{phase === 'replacing' ? 'Getting a different question for you…' : 'We could not get a different question. Check your connection and try again. Please keep this page open.'}</p>
+          {phase === 'replaceError' && <Button onClick={replace} className="mt-6"><RefreshCw size={16} /> Try again</Button>}
         </Card>
       </Shell>
     );
@@ -605,7 +713,7 @@ const VideoInterview = () => {
     multiple_faces: 'Someone else is in view',
   }[tracking];
   return (
-    <Shell wide>
+    <Shell wide guarded>
       <div className="flex items-center justify-between gap-3">
         <Step index={index} count={info.questionCount} />
         <span className={`flex items-center gap-2 text-sm font-semibold tabular-nums ${recording ? 'text-rose-700 dark:text-rose-400' : ''}`}>
@@ -615,11 +723,23 @@ const VideoInterview = () => {
       </div>
       <h2 className="text-lg sm:text-2xl font-semibold leading-snug mt-4 select-none">{question}</h2>
       <div className="relative mt-5">
-        <Preview attach={attachVideo} className="aspect-[4/3] sm:aspect-video" />
+        {info.interviewer ? (
+          <>
+            <Interviewer speaking={speaking} listening={recording && live} />
+            {/* Still playing, because the camera check reads it, but not shown. */}
+            <div aria-hidden className="absolute inset-0 opacity-0 pointer-events-none"><Preview attach={attachVideo} className="aspect-[4/3] sm:aspect-video" /></div>
+          </>
+        ) : <Preview attach={attachVideo} className="aspect-[4/3] sm:aspect-video" />}
         {warning && (
           <p role="status" className="absolute inset-x-0 top-0 bg-amber-300 text-black text-sm font-semibold text-center py-2">{warning}</p>
         )}
       </div>
+      {info.interviewer && !recording && canSpeak(voiceLanguage(question)) && (
+        <button type="button" onClick={() => readAloud(question)} disabled={speaking}
+          className="mx-auto mt-3 min-h-11 px-4 flex items-center gap-2 text-sm font-semibold underline underline-offset-4 disabled:opacity-50">
+          <Volume2 size={16} /> {speaking ? 'Reading the question…' : 'Read again'}
+        </button>
+      )}
       {recording && confirming && !finishing ? (
         <div role="group" aria-labelledby="confirm-finish" className="mt-5">
           <p id="confirm-finish" role="status" className="text-center font-semibold">
@@ -644,8 +764,10 @@ const VideoInterview = () => {
   );
 };
 
-const Shell = ({ children, wide }) => (
-  <div className="min-h-dvh bg-luxury-gradient text-[#1c1c1c] dark:text-[#f5efe9] font-luxury flex flex-col items-center justify-center px-4 py-6 sm:py-10">
+const stopEvent = (e) => e.preventDefault();
+// `guarded`: while a question is shown it cannot be copied.
+const Shell = ({ children, wide, guarded }) => (
+  <div {...(guarded ? { onCopy: stopEvent, onCut: stopEvent, onContextMenu: stopEvent } : {})} className="min-h-dvh bg-luxury-gradient text-[#1c1c1c] dark:text-[#f5efe9] font-luxury flex flex-col items-center justify-center px-4 py-6 sm:py-10">
     <main className={`w-full ${wide ? 'max-w-2xl' : 'max-w-lg'}`}>
       <p className="text-center text-xs font-semibold tracking-wide mb-5 text-[#8a6d3f] dark:text-[#c5a880]">Parakkat Jewels · Video interview</p>
       {children}

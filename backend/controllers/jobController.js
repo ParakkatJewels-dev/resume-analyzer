@@ -8,6 +8,9 @@ const AuditRepo = require('../models/auditRepo');
 const JobDeletion = require('../services/jobDeletion');
 const { failedDelete } = require('../utils/dbOutcome');
 const EmbeddingService = require('../services/embeddingService');
+const JobDraft = require('../services/jobDraft');
+const InterviewAi = require('../services/interviewAi');
+const { MAX_QUESTIONS } = require('../utils/interviewRules');
 
 // Regenerate a job's semantic-matching embedding (best-effort, off the response
 // path). Called after create/update so recommendations reflect the latest role
@@ -123,6 +126,46 @@ exports.extractJobFromPoster = async (req, res) => {
     return res.status(500).json({ success: false, message: 'Server error extracting job from poster' });
   }
 };
+
+// Voice and AI help on the job form. None of these save anything.
+const draftStep = (fn) => async (req, res) => {
+  try {
+    return res.json({ success: true, data: await fn(req, await SettingsRepo.get()) });
+  } catch (err) {
+    console.error('Job draft failed:', err.message);
+    return res.status(err.status || 502).json({ success: false, message: err.status ? err.message : 'The AI could not do this. Please try again.' });
+  }
+};
+const briefOf = (req) => {
+  const brief = String(req.body.brief || '').trim().slice(0, 5000);
+  if (brief.length < 15) throw Object.assign(new Error('Please say a little more about the person you need.'), { status: 400 });
+  return brief;
+};
+const textList = (value, max) => (Array.isArray(value) ? value : []).map((v) => String(v).trim().slice(0, 500)).filter(Boolean).slice(0, max);
+
+// POST /api/jobs/brief/voice   (multipart: audio) -> { text }
+exports.briefFromVoice = draftStep(async (req, settings) => {
+  if (!req.file?.buffer) throw Object.assign(new Error('No recording was received.'), { status: 400 });
+  return { text: await JobDraft.transcribeBrief(settings, req.file.buffer) };
+});
+
+// POST /api/jobs/brief/draft   { brief } -> { job, missing, leftOut }
+exports.draftFromBrief = draftStep((req, settings) => JobDraft.draftJob(settings, briefOf(req), settings.departments || []));
+
+// POST /api/jobs/interview-questions   { job, brief, count, used } -> { questions }
+exports.writeInterviewQuestions = draftStep(async (req, settings) => {
+  const job = req.body.job && typeof req.body.job === 'object' ? req.body.job : {};
+  const text = (value) => String(value || '').trim().slice(0, 8000);
+  if (!text(job.title)) throw Object.assign(new Error('Add a job title first.'), { status: 400 });
+  const questions = await InterviewAi.writeQuestions(settings, {
+    job: { title: text(job.title), experience: text(job.experience), description: text(job.description), requiredSkills: textList(job.requiredSkills, 30) },
+    brief: text(req.body.brief).slice(0, 5000),
+    count: Math.min(MAX_QUESTIONS, Math.max(1, parseInt(req.body.count, 10) || 5)),
+    used: textList(req.body.used, MAX_QUESTIONS),
+  });
+  if (!questions.length) throw Object.assign(new Error('The AI did not write any usable questions. Please try again.'), { status: 502 });
+  return { questions };
+});
 
 // @desc    Create new job posting
 // @route   POST /api/jobs

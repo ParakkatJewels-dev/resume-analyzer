@@ -793,14 +793,14 @@ const CandidateRepo = {
     if (!token) return null;
     const { data, error } = await getClient()
       .from(TABLE)
-      .select('id, name, job_id, resume_url, resume_submitted_at, resume_requested_at, created_at')
+      .select('id, name, job_id, resume_url, resume_submitted_at, resume_requested_at, created_at, screening_answers')
       .eq('resume_upload_token', String(token))
       .is('deleted_at', null)
       .maybeSingle();
     if (error) throw error;
     if (!data) return null;
     return {
-      _id: data.id, name: data.name, jobId: data.job_id,
+      _id: data.id, name: data.name, jobId: data.job_id, screeningAnswers: data.screening_answers || [],
       resumeUrl: data.resume_url, resumeSubmittedAt: data.resume_submitted_at || null,
       requestedAt: data.resume_requested_at || null, createdAt: data.created_at || null,
     };
@@ -808,7 +808,7 @@ const CandidateRepo = {
 
   // Attach a résumé to a lead candidate via its upload token and REQUEUE analysis
   // (analysis_status -> 'pending' so the worker scores it). Scoped to the token.
-  async attachResumeByToken(token, resumeUrl) {
+  async attachResumeByToken(token, resumeUrl, screeningAnswers) {
     const { data, error } = await getClient()
       .from(TABLE)
       .update({
@@ -817,6 +817,7 @@ const CandidateRepo = {
         analysis_error: null,
         resume_submitted_at: new Date().toISOString(),
         consent_at: new Date().toISOString(), // ticked on the upload page
+        ...(screeningAnswers ? { screening_answers: screeningAnswers } : {}),
         updated_at: new Date().toISOString(),
       })
       .eq('resume_upload_token', String(token))

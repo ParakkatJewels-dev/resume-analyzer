@@ -2,20 +2,12 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ChevronLeft, Loader2, Send, Copy, RefreshCw, Trash2, AlertTriangle, CheckCircle2, AlertCircle } from 'lucide-react';
 import api from '../services/api';
+import AnswerVideo from '../components/AnswerVideo';
 import { useAuth } from '../context/AuthContext';
 import { SCORING_AREAS, StatusPill, IntegrityPill, EVENT_LABEL, scoreColor, fmtWhen } from '../utils/interviewDisplay';
 
 const cardCls = 'p-4 bg-white dark:bg-darkCard border border-slate-200/60 dark:border-darkBorder rounded-2xl shadow-premium dark:shadow-premium-dark';
 const btnCls = 'flex items-center gap-1.5 px-3 py-2 border border-slate-200 dark:border-darkBorder text-slate-600 dark:text-slate-300 rounded-xl text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800/50 disabled:opacity-40 transition';
-
-// Browser-recorded WebM has no duration in its header, which disables seeking.
-// Jumping far past the end once makes the browser work it out.
-const fixDuration = (e) => {
-  const video = e.currentTarget;
-  if (video.duration !== Infinity) return;
-  video.addEventListener('timeupdate', () => { video.currentTime = 0; }, { once: true });
-  video.currentTime = 1e9;
-};
 
 const eventText = ({ type, durationMs }) => `${EVENT_LABEL[type] || type}${durationMs >= 1000 ? ` for ${Math.round(durationMs / 1000)}s` : ''}`;
 
@@ -166,6 +158,8 @@ const InterviewDetail = () => {
           <div className="flex items-center justify-between gap-2"><h3 className="text-sm font-bold">Integrity</h3>{started && <IntegrityPill integrity={integrity} />}</div>
           {!started ? <p className="mt-3">Shown once the interview starts.</p> : (
             <>
+              <p className="mt-3"><span className={`text-2xl font-extrabold tabular-nums ${scoreColor(integrity.trust)}`}>{integrity.trust}</span> / 100 trust rating</p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">It does not change the interview score.</p>
               <ul className="mt-3 space-y-2">
                 {integrity.reasons.map((r) => (
                   <li key={r.text} className="flex gap-2"><AlertTriangle size={14} className={`shrink-0 ${r.severity === 'high' ? 'text-rose-600' : 'text-amber-600'}`} /> {r.text}</li>
@@ -186,7 +180,7 @@ const InterviewDetail = () => {
           </div>
           <div className="grid md:grid-cols-2 gap-4 mt-3">
             {a.videoUrl
-              ? <video controls playsInline preload="metadata" src={a.videoUrl} onLoadedMetadata={fixDuration} className="w-full aspect-[4/3] bg-black rounded-xl" />
+              ? <AnswerVideo src={a.videoUrl} durationMs={a.durationMs} events={a.events} />
               : <div className="w-full aspect-[4/3] rounded-xl bg-slate-100 dark:bg-slate-900 flex items-center justify-center text-xs text-slate-500">No recording</div>}
             <div className="text-xs leading-relaxed space-y-3">
               {a.feedback && <p className="font-medium">{a.feedback}</p>}
@@ -197,6 +191,17 @@ const InterviewDetail = () => {
                   ))}
                 </dl>
               )}
+              {a.points.length > 0 && (
+                <ul className="space-y-1.5">
+                  {a.points.map((p) => (
+                    <li key={p.point}>
+                      <span className={`font-semibold ${{ yes: 'text-emerald-700 dark:text-emerald-400', partly: 'text-amber-700 dark:text-amber-400' }[p.met] || 'text-rose-700 dark:text-rose-400'}`}>{{ yes: 'Yes', partly: 'Partly' }[p.met] || 'Missing'}:</span> {p.point}
+                      {p.quote && <span className="block text-slate-500 dark:text-slate-400">“{p.quote}”</span>}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {a.replaced.length > 0 && <p><span className="font-semibold">Replaced after an interruption:</span> {a.replaced.join(' · ')}</p>}
               {a.transcript && <div><p className="font-semibold text-slate-500 dark:text-slate-400">Transcript</p><p className="mt-1 max-h-52 overflow-y-auto">{a.transcript}</p></div>}
               {(a.events.length > 0 || a.late) && (
                 <div>

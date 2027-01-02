@@ -424,7 +424,7 @@ test('account link: a caller cannot claim one', async () => {
 
 // ======================= interview invites =======================
 const invite = async (row) => {
-  mock.method(Ai, 'buildQuestions', async () => ['Q1']);
+  mock.method(Ai, 'buildQuestions', async () => ({ questions: [{ text: 'Q1', points: '', seconds: 0 }], spares: [] }));
   const updates = [];
   mock.method(InterviewRepo, 'update', async (id, patch) => { updates.push(patch); return { id, ...patch }; });
   await Interviews.handleInvite({ id: randomUUID(), job_id: 'j1', candidate_id: row.id, status: 'queued', attempts: 1, questions: [], config: {}, link_version: 1 });
@@ -462,6 +462,8 @@ before(async () => {
   app.use('/applicants', require('../routes/applicantsRoutes'));
   app.use('/jobs', require('../routes/jobRoutes'));
   app.use('/chat-files', require('../routes/chatFileRoutes'));
+  app.use('/candidate-links', require('../routes/candidateLinkRoutes'));
+  app.use('/public/reply', require('../routes/publicReplyRoutes'));
   app.use('/public', require('../routes/publicRoutes'));
   app.use('/portal', require('../routes/portalRoutes'));
   app.post('/apply', require('../middleware/auth').attachApplicant, require('../controllers/publicController').apply);
@@ -855,7 +857,7 @@ test('limits: if the count is unavailable, the application is saved for a person
 
 // ---- the ceiling on all AI requests ----
 const axios = require('axios');
-const reply = { data: { choices: [{ message: { content: '{"overallScore": 70, "answers": [{"index": 0, "marks": {"relevance": 80, "evidence": 80, "knowledge": 80, "clarity": 80}}, {"index": 1, "marks": {"relevance": 60, "evidence": 60, "knowledge": 60, "clarity": 60}}]}' } }], data: [{ embedding: [1] }], text: 'hello' } };
+const reply = { data: { choices: [{ message: { content: '{"overallScore": 70, "answers": [{"index": 0, "points": [{"point": "p", "met": "yes", "quote": "greet every customer"}], "marks": {"relevance": 80, "evidence": 80, "knowledge": 80, "clarity": 80}}, {"index": 1, "points": [{"point": "p", "met": "yes", "quote": "greet every customer"}], "marks": {"relevance": 60, "evidence": 60, "knowledge": 60, "clarity": 60}}]}' } }], data: [{ embedding: [1] }], text: 'I greet every customer politely' } };
 const withAi = (limit, answer = async () => reply) => {
   if (limit === undefined) delete process.env.AI_DAILY_REQUEST_LIMIT; else process.env.AI_DAILY_REQUEST_LIMIT = limit;
   mock.method(SettingsRepo, 'get', async () => ({ aiApiKey: 'sk-fake', aiProvider: 'openai' }));
@@ -959,7 +961,7 @@ test('AI ceiling: running out between two answers keeps the finished transcript 
   mock.method(InterviewStorage, 'download', async () => ({ buffer: Buffer.alloc(2000), mime: 'video/webm' }));
   const row = { id: 'i1', job_id: 'j1', attempts: 4, questions: ['Q1', 'Q2'], config: {}, score: 70 };
   await Interviews.handleEvaluation(row); // even on the last attempt
-  assert.deepEqual(answers.map((x) => x.transcript), ['hello', null]);
+  assert.deepEqual(answers.map((x) => x.transcript), ['I greet every customer politely', null]);
   const patch = updates.at(-1);
   assert.deepEqual([patch.status, patch.score, patch.evaluation, patch.attempts, patch.locked_at], [undefined, undefined, undefined, 3, null]);
   assert.match(patch.last_error, /Waiting to be scored.*daily AI limit/);
@@ -971,7 +973,7 @@ test('AI ceiling: running out between two answers keeps the finished transcript 
   fail = null; process.env.AI_DAILY_REQUEST_LIMIT = '10'; // available again: only the missing answer is transcribed
   const sentBefore = ai.callCount();
   await Interviews.handleEvaluation(row);
-  assert.equal(ai.callCount() - sentBefore, 2); // answer 2, then scoring
+  assert.equal(ai.callCount() - sentBefore, 3); // answer 2, then two markings
   assert.deepEqual([updates.at(-1).status, updates.at(-1).score], ['completed', 70]);
   assert.equal(JSON.stringify(updates).match(/reject/i), null);
 });
@@ -980,8 +982,8 @@ test('AI ceiling: an interview offered while it is reached uses the recruiter\'s
   const ai = withAi('0');
   const settings = { aiApiKey: 'sk-fake', aiProvider: 'openai' };
   const config = { questions: ['Mine?'], aiQuestions: 2, answerSeconds: 60 };
-  assert.deepEqual(await realBuildQuestions(settings, FULL_JOB, {}, config), ['Mine?']);
-  assert.ok((await realBuildQuestions(settings, FULL_JOB, {}, { ...config, questions: [] })).length);
+  assert.deepEqual(await realBuildQuestions(settings, FULL_JOB, {}, config).then((r) => r.questions.map((q) => q.text)), ['Mine?']);
+  assert.ok((await realBuildQuestions(settings, FULL_JOB, {}, { ...config, questions: [] })).questions.length);
   assert.equal(ai.callCount(), 0);
 });
 
@@ -1263,4 +1265,160 @@ test('upload link: the server refuses a résumé without consent, or with conten
   assert.deepEqual([stored.mock.callCount(), c.resume_url ?? null], [0, null]);
   assert.equal(await send('true'), 200);
   assert.deepEqual([c.resume_url, c.analysis_status, Boolean(c.consent_at)], [FILE('sent'), 'pending', true]);
+});
+
+// ======================= must-have checks =======================
+const { checkMustHaves, normalizeMustHaves } = require('../utils/mustHaves');
+const MUST = normalizeMustHaves([{ question: 'Can you work in Kochi?', type: 'yes' }, { question: 'Monthly salary?', type: 'max', value: '25,000' }]);
+const mustAnswer = (city, salary) => [{ question: 'Can you work in Kochi?', answer: city }, { question: 'Monthly salary?', answer: salary }];
+
+test('must-have: answers are checked on the server, and missing or unreadable ones are sent back', () => {
+  const met = (raw) => checkMustHaves(MUST, raw)?.map((a) => a.met);
+  assert.deepEqual(met(mustAnswer('Yes', '₹ 25,000')), [true, true]);
+  assert.deepEqual(met(JSON.stringify(mustAnswer('No', '40000'))), [false, false]);
+  for (const bad of [undefined, 'nonsense', [], mustAnswer('Yes', ''), mustAnswer('Maybe', '1'), mustAnswer('Yes', 'twenty'), mustAnswer('Yes', '-5'), [null]]) assert.equal(checkMustHaves(MUST, bad), null);
+  assert.deepEqual(checkMustHaves([], undefined), []);
+  assert.deepEqual(checkMustHaves(MUST, [...mustAnswer('Yes', '1'), { question: 'Extra', answer: 'x', met: true }]).length, 2);
+});
+
+test('must-have: someone who does not match, or was never asked, is kept and not invited automatically', async () => {
+  const job = { ...JOB, interviewConfig: { ...JOB.interviewConfig, mustHaves: MUST } };
+  const create = mock.method(InterviewRepo, 'create', async () => null);
+  mock.method(Ai, 'buildQuestions', async () => ({ questions: [], spares: [] }));
+  const ai = { ai_analysis: { overallScore: 90 }, phone: P1 };
+  const people = [checkMustHaves(MUST, mustAnswer('Yes', '20000')), checkMustHaves(MUST, mustAnswer('No', '20000')), []].map((screening_answers) => add({ ...ai, screening_answers }));
+  const asked = async (c) => { const before = create.mock.callCount(); await Interviews.autoInvite(c.id, job); return create.mock.callCount() > before; };
+  assert.deepEqual([await asked(people[0]), await asked(people[1]), await asked(people[2])], [true, false, false]);
+  assert.deepEqual(people.map((c) => c.status), ['Applied', 'Applied', 'Applied']);
+});
+
+test('must-have: the upload link shows the questions without the wanted answers, and needs them answered', async () => {
+  const job = { ...JOB, interviewConfig: { ...JOB.interviewConfig, mustHaves: MUST } };
+  mock.method(JobRepo, 'findById', async () => job);
+  mock.method(Storage, 'uploadResume', async () => ({ url: FILE('sent') }));
+  const c = add({ resume_upload_token: 'made-up-token', created_at: new Date().toISOString() });
+  const shown = (await call('GET', '/public/lead/made-up-token')).body.data;
+  assert.deepEqual(shown.mustHaves, [{ question: 'Can you work in Kochi?', type: 'yes' }, { question: 'Monthly salary?', type: 'number' }]);
+  const send = async (answers) => {
+    const body = new FormData();
+    body.append('consent', 'true');
+    if (answers) body.append('mustHaves', JSON.stringify(answers));
+    body.append('resume', new Blob(['%PDF-1.7 made-up'], { type: 'application/pdf' }), 'cv.pdf');
+    return (await fetch(`${base}/public/lead/made-up-token/resume`, { method: 'POST', body })).status;
+  };
+  assert.equal(await send(), 400);
+  assert.equal(c.resume_url, null);
+  assert.equal(await send(mustAnswer('No', '90000')), 200); // kept for a recruiter, not refused
+  assert.deepEqual([c.status, c.screening_answers.map((a) => a.met)], ['Applied', [false, false]]);
+});
+
+// ======================= reminders =======================
+const { remindOnce, isDaytime } = require('../services/reminders');
+const NOON = Date.UTC(2027, 0, 10, 6, 30); // 12:00 in India
+const ago = (hours) => new Date(NOON - hours * 3600000).toISOString();
+const remind = (settings) => { mock.method(SettingsRepo, 'get', async () => ({ remindersEnabledAt: ago(100), reminderHours: 24, ...settings })); return remindOnce({ now: NOON }); };
+
+test('reminders: off by default, and never at night', async () => {
+  add({ phone: P1, resume_requested_at: ago(30) });
+  assert.deepEqual(await remind({ remindersEnabledAt: null }), { cv: 0, interviews: 0 });
+  mock.method(SettingsRepo, 'get', async () => ({ remindersEnabledAt: ago(100), reminderHours: 1 }));
+  await remindOnce({ now: NOON + 10 * 3600000 });
+  assert.deepEqual(sent, []);
+  assert.deepEqual([2.5, 3.5, 14, 14.5].map((h) => isDaytime(Date.UTC(2027, 0, 10) + h * 3600000)), [false, true, true, false]);
+});
+
+test('reminders: one each, only to people first messaged after they were switched on', async () => {
+  const person = (i, row) => add({ name: `Test ${i}`, phone: `+91000000010${i}`, email: '', resume_requested_at: ago(30), ...row });
+  person(1);
+  person(2, { resume_requested_at: ago(120) }); // before it was switched on
+  person(3, { resume_requested_at: ago(5) }); // too soon
+  person(4, { resume_url: 'x' });
+  person(5, { status: 'Rejected' });
+  person(6, { withdrawn_at: ago(1) });
+  person(7, { contact_hold: 'shared_phone' });
+  person(8, { deleted_at: ago(1) });
+  assert.deepEqual(await remind(), { cv: 1, interviews: 0 });
+  await remind();
+  assert.deepEqual(sent, ['+910000000101']);
+});
+
+test('reminders: a shared number, or a failed check, sends nothing', async () => {
+  add({ name: 'Test One', phone: P1, resume_requested_at: ago(30) });
+  add({ name: 'Test Two', phone: P1 });
+  await remind();
+  assert.deepEqual(sent, []);
+  db.candidates = [];
+  add({ name: 'Test Three', phone: P2, resume_requested_at: ago(30) });
+  fail = (fn) => fn === 'contact_matches';
+  await remind().catch(() => {});
+  assert.deepEqual(sent, []);
+});
+
+test('reminders: an interview not started yet gets the same link once; a started or expired one does not', async () => {
+  const c = add({ phone: P1 });
+  const row = (status, expires, extra) => ({ id: randomUUID(), candidate_id: c.id, job_id: 'j1', status, link_version: 1, invited_at: ago(30), expires_at: new Date(NOON + expires * 3600000).toISOString(), ...extra });
+  db.video_interviews = [row('invited', 48), row('in_progress', 48), row('invited', -1)];
+  assert.deepEqual(await remind(), { cv: 0, interviews: 1 });
+  await remind();
+  assert.deepEqual(invites, [`whatsapp ${P1}`]);
+  assert.equal(db.video_interviews[0].status, 'invited');
+});
+
+// ======================= meeting times and offers =======================
+const SLOT = (days) => new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate() + days, 5)).toISOString();
+const makeLink = (c, body, as = 'Recruiter') => call('POST', '/candidate-links', { as, body: { candidateId: c.id, ...body } });
+const tokenOf = (r) => r.body.data.url.split('/').pop();
+
+test('links: only recruiters can create, see or cancel one', async () => {
+  const c = add({});
+  const body = { kind: 'meeting', slots: [SLOT(2)] };
+  for (const [as, code] of [[null, 401], ['Hiring Manager', 403]]) {
+    assert.equal((await makeLink(c, body, as)).code, code);
+    assert.equal((await call('GET', `/candidate-links?candidateId=${randomUUID()}`, { as })).code, code);
+    assert.equal((await call('DELETE', `/candidate-links/${randomUUID()}`, { as })).code, code);
+  }
+  assert.equal((await makeLink(c, { kind: 'meeting', slots: [SLOT(-2), 'nonsense'] })).code, 400);
+  assert.equal((await makeLink(c, { kind: 'offer', letter: 'short' })).code, 400);
+  assert.equal(db.candidate_links?.length || 0, 0);
+});
+
+test('meeting: the candidate picks one offered time, once; staff are told and the stage does not change', async () => {
+  const c = add({});
+  const token = tokenOf(await makeLink(c, { kind: 'meeting', slots: [SLOT(2), SLOT(3)], place: 'Synthetic office' }));
+  const url = `/public/reply/${token}`;
+  const shown = (await call('GET', url)).body.data;
+  assert.deepEqual([shown.slots, shown.place, JSON.stringify(shown).includes('Test Person')], [[SLOT(2), SLOT(3)], '', false]);
+  assert.equal((await call('POST', url, { body: { slot: SLOT(9) } })).code, 400);
+  assert.equal((await call('POST', url, { body: { slot: SLOT(3) } })).code, 200);
+  assert.equal((await call('POST', url, { body: { slot: SLOT(2) } })).code, 409);
+  assert.deepEqual([c.status, c.interviews.map((i) => i.scheduledAt), db.notifications.length], ['Applied', [SLOT(3)], 2]);
+  const second = tokenOf(await makeLink(add({}), { kind: 'meeting', slots: [SLOT(2), SLOT(3)] }));
+  assert.deepEqual((await call('GET', `/public/reply/${second}`)).body.data.slots, [SLOT(2)]); // the other time is taken
+});
+
+test('offer: accepting needs a typed name, can happen once, and does not mark anyone as hired', async () => {
+  const c = add({});
+  const letter = 'We are pleased to offer you this synthetic position at a made-up company.';
+  const url = `/public/reply/${tokenOf(await makeLink(c, { kind: 'offer', letter }))}`;
+  assert.equal((await call('GET', url)).body.data.letter, letter);
+  for (const body of [{}, { accept: 'true', name: 'Test' }, { accept: true }, { accept: true, name: ' ' }]) assert.equal((await call('POST', url, { body })).code, 400);
+  assert.equal((await call('POST', url, { body: { accept: true, name: 'Test Person' } })).code, 200);
+  assert.equal((await call('POST', url, { body: { accept: false } })).code, 409);
+  assert.deepEqual([c.status, db.candidate_links[0].status, db.candidate_links[0].details], ['Applied', 'accepted', { letter, signedName: 'Test Person' }]);
+});
+
+test('links: cancelled, expired, unknown and deleted-person links show nothing', async () => {
+  const c = add({});
+  const letter = 'We are pleased to offer you this synthetic position at a made-up company.';
+  const made = await makeLink(c, { kind: 'offer', letter });
+  const url = `/public/reply/${tokenOf(made)}`;
+  const row = db.candidate_links[0];
+  const code = async () => (await call('GET', url)).code;
+  row.expires_at = '2020-01-01T00:00:00Z'; assert.equal(await code(), 410);
+  row.expires_at = SLOT(5); c.deleted_at = SLOT(0); assert.equal(await code(), 404);
+  c.deleted_at = null; assert.equal(await code(), 200);
+  assert.equal((await call('DELETE', `/candidate-links/${row.id}`, { as: 'Recruiter' })).code, 200);
+  assert.equal(await code(), 404);
+  assert.equal((await call('POST', url, { body: { accept: true, name: 'Test Person' } })).code, 404);
+  assert.equal((await call('GET', `/public/reply/${'0'.repeat(48)}`)).code, 404);
 });

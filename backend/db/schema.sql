@@ -469,6 +469,8 @@ create table if not exists video_interview_events (
   duration_ms    integer not null default 0,
   occurred_at    timestamptz not null default now()
 );
+-- Where in the answer's recording it happened; null when that is not known.
+alter table video_interview_events add column if not exists at_ms integer;
 create index if not exists video_interview_events_interview_idx on video_interview_events(interview_id);
 
 -- Recordings must go when the person's data goes. Candidates are removed from
@@ -737,6 +739,36 @@ grant execute on function resume_file_name(text), lock_resume_files(), refuse_re
 grant select, insert on retired_resume_files to service_role;
 grant select, insert, update, delete on chat_files to service_role;
 grant select, insert, update, delete on daily_usage to service_role;
+
+-- One reminder per person for a missing CV, and one for an unstarted interview.
+alter table candidates       add column if not exists reminded_at timestamptz;
+alter table video_interviews add column if not exists reminded_at timestamptz;
+-- Null = reminders are off. Only people first messaged after this time get one.
+alter table settings add column if not exists reminders_enabled_at timestamptz;
+alter table settings add column if not exists reminder_hours integer not null default 24;
+
+-- Private links: choosing a meeting time, and answering a job offer.
+create table if not exists candidate_links (
+  id           uuid primary key default gen_random_uuid(),
+  candidate_id uuid not null references candidates(id) on delete cascade,
+  job_id       uuid not null references jobs(id) on delete cascade,
+  kind         text not null check (kind in ('meeting','offer')),
+  token        text not null unique,
+  details      jsonb not null default '{}',
+  status       text not null default 'open' check (status in ('open','accepted','declined','cancelled')),
+  chosen_slot  timestamptz,
+  answered_at  timestamptz,
+  expires_at   timestamptz not null,
+  created_by   uuid references users(id) on delete set null,
+  created_at   timestamptz not null default now()
+);
+create index if not exists candidate_links_candidate_idx on candidate_links(candidate_id);
+-- Each time can be taken once per job.
+create unique index if not exists candidate_links_slot_idx on candidate_links(job_id, chosen_slot)
+  where kind = 'meeting' and status = 'accepted';
+alter table candidate_links enable row level security;
+revoke all on candidate_links from public, anon, authenticated;
+grant select, insert, update, delete on candidate_links to service_role;
 
 alter table sheet_lead_ledger       enable row level security;
 alter table video_interviews        enable row level security;

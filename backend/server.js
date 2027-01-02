@@ -145,6 +145,7 @@ app.use(
 );
 
 // Routes
+app.use('/api/public/reply', require('./routes/publicReplyRoutes'));
 app.use('/api/public/interview', require('./routes/publicInterviewRoutes'));
 app.use('/api/public', require('./routes/publicRoutes'));
 app.use('/api/portal', require('./routes/portalRoutes'));
@@ -152,6 +153,7 @@ app.use('/api/auth', require('./routes/authRoutes'));
 app.use('/api/jobs', require('./routes/jobRoutes'));
 app.use('/api/candidates', require('./routes/candidateRoutes'));
 app.use('/api/chat-files', require('./routes/chatFileRoutes'));
+app.use('/api/candidate-links', require('./routes/candidateLinkRoutes'));
 app.use('/api/interviews', require('./routes/videoInterviewRoutes'));
 app.use('/api/analytics', require('./routes/analyticsRoutes'));
 app.use('/api/applicants', require('./routes/applicantsRoutes'));

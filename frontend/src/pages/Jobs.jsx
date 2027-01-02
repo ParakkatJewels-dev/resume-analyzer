@@ -19,7 +19,8 @@ import {
   X,
   Loader2,
   AlertCircle,
-  CheckCircle2
+  CheckCircle2,
+  Image as ImageIcon
 } from 'lucide-react';
 
 const Jobs = () => {
@@ -297,6 +298,12 @@ const Jobs = () => {
                             >
                               <Edit2 size={13} className="mr-2" /> Edit Posting
                             </button>
+                            <Link
+                              to={`/jobs/${job._id}/poster`}
+                              className="flex items-center w-full px-3.5 py-2 hover:bg-slate-50 dark:hover:bg-slate-800/50 text-slate-700 dark:text-slate-300 text-left"
+                            >
+                              <ImageIcon size={13} className="mr-2" /> Make a poster
+                            </Link>
                             <button
                               onClick={() => handleDuplicateJob(job._id)}
                               className="flex items-center w-full px-3.5 py-2 hover:bg-slate-50 dark:hover:bg-slate-800/50 text-slate-700 dark:text-slate-300 text-left"

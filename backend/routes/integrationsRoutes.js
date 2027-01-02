@@ -11,6 +11,7 @@ router.get('/meta/forms', protect, authorize('Admin'), getMetaForms);
 router.post('/meta/map', protect, authorize('Admin'), mapMetaForm);
 router.post('/meta/sync', protect, authorize('Admin'), syncNow);
 
+router.put('/reminders', protect, authorize('Admin'), require('../controllers/integrationsController').setReminders);
 router.post('/whatsapp/activate', protect, authorize('Admin'), activateWhatsApp);
 router.post('/whatsapp/connect-replies', protect, authorize('Admin'), connectWhatsAppReplies);
 

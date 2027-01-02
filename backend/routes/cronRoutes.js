@@ -14,6 +14,7 @@ const TASKS = {
   retention: () => worker.retentionOnce(),
   sheets: () => worker.sheetPollingOnce(),
   interviews: () => worker.interviewsOnce(),
+  reminders: () => require('../services/reminders').remindOnce(),
 };
 
 // Vercel sends `Authorization: Bearer $CRON_SECRET` with every cron call.

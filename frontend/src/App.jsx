@@ -11,6 +11,8 @@ import Careers from './pages/Careers';
 import CareerApply from './pages/CareerApply';
 import LeadResumeUpload from './pages/LeadResumeUpload';
 import VideoInterview from './pages/VideoInterview';
+import CandidateReply from './pages/CandidateReply';
+import JobPoster from './pages/JobPoster';
 import { ApplicantAuthProvider, useApplicantAuth } from './context/ApplicantAuthContext';
 import PortalRegister from './pages/portal/PortalRegister';
 import PortalReset from './pages/portal/PortalReset';
@@ -94,6 +96,8 @@ function App() {
             <Route path="/u/:token" element={<LeadResumeUpload />} />
             {/* AI video interview (personal WhatsApp/email link) */}
             <Route path="/interview/:token" element={<VideoInterview />} />
+            {/* Choose a meeting time, or answer a job offer */}
+            <Route path="/reply/:token" element={<CandidateReply />} />
 
             {/* Candidate-facing careers portal */}
             <Route path="/portal/login" element={<Navigate to="/login" replace />} />
@@ -117,6 +121,7 @@ function App() {
               <Route path="jobs" element={<Jobs />} />
               <Route path="jobs/new" element={<JobForm />} />
               <Route path="jobs/:id/edit" element={<JobForm />} />
+              <Route path="jobs/:id/poster" element={<JobPoster />} />
               <Route path="upload" element={<Upload />} />
               <Route path="candidates" element={<Candidates />} />
               <Route path="leads" element={<Leads />} />

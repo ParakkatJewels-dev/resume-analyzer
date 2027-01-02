@@ -11,6 +11,9 @@ const {
   archiveJob,
   activateJob,
   extractJobFromPoster,
+  briefFromVoice,
+  draftFromBrief,
+  writeInterviewQuestions,
 } = require('../controllers/jobController');
 const { protect, authorize } = require('../middleware/auth');
 const upload = require('../middleware/upload');
@@ -25,6 +28,12 @@ router.post(
   upload.validateResumeContent,
   extractJobFromPoster
 );
+
+// Describe the job by voice or text; AI fills the form for the recruiter to check.
+const canCreate = [protect, authorize('Admin', 'Recruiter', 'Hiring Manager')];
+router.post('/brief/voice', ...canCreate, upload.voice, briefFromVoice);
+router.post('/brief/draft', ...canCreate, draftFromBrief);
+router.post('/interview-questions', ...canCreate, writeInterviewQuestions);
 
 router.route('/')
   .get(protect, getJobs)

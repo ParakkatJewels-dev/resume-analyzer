@@ -343,7 +343,7 @@ test('access: untrusted roles are refused, and nothing changes', opts, async () 
     for (const [fn, sql] of Object.entries(CALLS)) {
       await assert.rejects(as(role, null, (c) => c.query(sql, sql.includes('$1') ? [id] : [])), new RegExp(`permission denied for function ${fn}`));
     }
-    for (const table of ['candidates', 'applicants', 'retired_resume_files', 'daily_usage', 'chat_files']) {
+    for (const table of ['candidates', 'applicants', 'retired_resume_files', 'daily_usage', 'chat_files', 'candidate_links']) {
       await assert.rejects(as(role, null, (c) => c.query(`select * from ${table}`)), new RegExp(`permission denied for table ${table}`));
       await assert.rejects(as(role, null, (c) => c.query(`delete from ${table}`)), new RegExp(`permission denied for table ${table}`));
     }
@@ -379,6 +379,15 @@ test('access: the server role can do everything the app needs', opts, async () =
     await c.query("delete from daily_usage where day < '2020-01-01'");
     assert.ok((await c.query(CALLS.delete_job, [job])).rows[0].r.candidates >= 1); // undone by as()
   });
+});
+
+test('meeting time: two people choosing the same time at once, only one gets it', opts, async () => {
+  const link = async () => (await app.query("insert into candidate_links(candidate_id, job_id, kind, token, expires_at) values ($1, $2, 'meeting', $3, now() + interval '1 day') returning id", [(await addRecord(app, null)).rows[0].id, job, randomUUID()])).rows[0].id;
+  const [a, b] = [await link(), await link()];
+  const choose = (c, id) => c.query("update candidate_links set status = 'accepted', chosen_slot = '2030-01-01T10:00:00Z' where id = $1 and status = 'open'", [id]).then(() => 'booked', (e) => e.code);
+  assert.deepEqual((await Promise.all([choose(app, a), choose(other, b)])).sort(), ['23505', 'booked']);
+  await app.query('delete from candidates where id in (select candidate_id from candidate_links)');
+  assert.equal((await app.query('select 1 from candidate_links')).rows.length, 0); // links go with the person
 });
 
 const addChat = async (url = file()) => (await app.query('insert into chat_files(message_id, from_phone, file_name, resume_url) values ($1, $2, $3, $4) returning id', [randomUUID(), '0000000099', 'cv.pdf', url])).rows[0].id;

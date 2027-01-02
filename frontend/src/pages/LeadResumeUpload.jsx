@@ -1,12 +1,25 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import api from '../services/api';
+import MustHaveQuestions, { mustHavePayload, mustHavesDone } from '../components/MustHaveQuestions';
 import {
   Loader2, UploadCloud, CheckCircle2, AlertCircle, FileText, ArrowRight,
 } from 'lucide-react';
 
 const ACCEPT = '.pdf,.doc,.docx,.txt,.rtf,image/*';
 const MAX_RESUME_BYTES = 4 * 1024 * 1024; // Vercel refuses requests over 4.5 MB
+
+const Shell = ({ children }) => (
+  <div className="min-h-screen bg-luxury-gradient text-[#1c1c1c] dark:text-[#f5efe9] font-luxury flex flex-col items-center justify-center px-5 py-12">
+    <div className="w-full max-w-md">
+      <div className="text-center mb-8">
+        <span className="text-[9px] font-bold text-[#c5a880] uppercase tracking-[0.3em]">Parakkat Jewels</span>
+        <h1 className="text-lg font-light uppercase tracking-[0.2em] mt-2">Careers</h1>
+      </div>
+      {children}
+    </div>
+  </div>
+);
 
 // Public résumé-upload page for a Meta lead. The token in the URL (sent to the
 // applicant over WhatsApp) is the credential — no login. Uploading attaches the
@@ -22,6 +35,7 @@ const LeadResumeUpload = () => {
   const [submitErr, setSubmitErr] = useState('');
   const [done, setDone] = useState(false);
   const [consent, setConsent] = useState(false);
+  const [required, setRequired] = useState({}); // answers to the must-have questions
   const inputRef = useRef(null);
 
   useEffect(() => {
@@ -36,6 +50,7 @@ const LeadResumeUpload = () => {
       .finally(() => setLoading(false));
   }, [token]);
 
+  const mustHaves = lead?.mustHaves || [];
   const pickFile = (f) => {
     setFileErr('');
     if (!f) { setFile(null); return; }
@@ -51,6 +66,7 @@ const LeadResumeUpload = () => {
     try {
       const fd = new FormData();
       fd.append('consent', String(consent));
+      fd.append('mustHaves', mustHavePayload(mustHaves, required));
       fd.append('resume', file);
       const res = await api.post(`/public/lead/${token}/resume`, fd, { headers: { 'Content-Type': 'multipart/form-data' } });
       if (res.data.success) setDone(true);
@@ -61,18 +77,6 @@ const LeadResumeUpload = () => {
       setSubmitting(false);
     }
   };
-
-  const Shell = ({ children }) => (
-    <div className="min-h-screen bg-luxury-gradient text-[#1c1c1c] dark:text-[#f5efe9] font-luxury flex flex-col items-center justify-center px-5 py-12">
-      <div className="w-full max-w-md">
-        <div className="text-center mb-8">
-          <span className="text-[9px] font-bold text-[#c5a880] uppercase tracking-[0.3em]">Parakkat Jewels</span>
-          <h1 className="text-lg font-light uppercase tracking-[0.2em] mt-2">Careers</h1>
-        </div>
-        {children}
-      </div>
-    </div>
-  );
 
   if (loading) {
     return <Shell><div className="flex justify-center py-12"><Loader2 size={28} className="animate-spin text-[#c5a880]" /></div></Shell>;
@@ -126,6 +130,7 @@ const LeadResumeUpload = () => {
             <input ref={inputRef} type="file" accept={ACCEPT} className="hidden" onChange={(e) => pickFile(e.target.files?.[0] || null)} />
           </button>
           {fileErr && <p className="text-[10px] text-rose-500 tracking-wide text-center">{fileErr}</p>}
+          {mustHaves.length > 0 && <MustHaveQuestions questions={mustHaves} answers={required} onChange={(q, a) => setRequired((r) => ({ ...r, [q]: a }))} />}
           <label className="flex items-start gap-2 text-[11px] leading-relaxed text-slate-600 dark:text-slate-300 cursor-pointer">
             <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} className="mt-0.5 h-4 w-4 accent-[#c5a880] shrink-0" />
             I agree that Parakkat Jewels may store my résumé and use AI to help review it for this job.
@@ -133,7 +138,7 @@ const LeadResumeUpload = () => {
           {submitErr && <p className="text-[10px] text-rose-500 tracking-wide text-center">{submitErr}</p>}
           <button
             type="submit"
-            disabled={submitting || !file || !consent}
+            disabled={submitting || !file || !consent || !mustHavesDone(mustHaves, required)}
             className="w-full flex items-center justify-center gap-2 py-3 bg-[#c5a880] text-white text-[11px] font-bold uppercase tracking-widest hover:bg-[#b3966f] transition disabled:opacity-40"
           >
             {submitting ? <Loader2 size={14} className="animate-spin" /> : <UploadCloud size={14} />}

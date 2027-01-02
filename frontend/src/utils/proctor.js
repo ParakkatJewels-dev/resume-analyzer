@@ -45,6 +45,7 @@ export class Proctor {
     this.question = null; // null = not watching
     this.recording = false;
     this.status = 'loading';
+    document.addEventListener('fullscreenchange', this.onFullscreenChange);
     document.addEventListener('visibilitychange', this.onFocusChange);
     window.addEventListener('blur', this.onFocusChange);
     window.addEventListener('focus', this.onFocusChange);
@@ -137,6 +138,7 @@ export class Proctor {
   // Leaving the page is watched for the whole question; the face only while recording.
   watch(question) {
     this.question = question;
+    this.recordingStart = null; // the moment the current recording began
     if (this.failed) this.reportUnavailable();
     this.onFocusChange();
   }
@@ -144,6 +146,7 @@ export class Proctor {
   setRecording(recording) {
     if (recording && !this.baseline) this.calibrate();
     this.recording = recording;
+    if (recording) this.recordingStart = performance.now();
     if (!recording) ['no_face', 'multiple_faces', 'looking_away'].forEach((type) => this.finish(type));
   }
 
@@ -176,12 +179,18 @@ export class Proctor {
     if (began === undefined) return;
     delete this.open[type];
     const duration = performance.now() - began;
-    if (duration >= MIN_MS[type]) this.add(type, duration);
+    if (duration >= MIN_MS[type]) this.add(type, duration, began);
   }
 
-  add(type, durationMs) {
+  onFullscreenChange = () => {
+    if (this.question !== null && !document.fullscreenElement) this.add('left_fullscreen', 0);
+  };
+
+  // `began`: when it started. Something that began before the recording did is
+  // marked at its first moment.
+  add(type, durationMs, began = performance.now()) {
     if (this.question === null) return;
-    this.queue.push({ type, question: this.question, durationMs: Math.round(durationMs) });
+    this.queue.push({ type, question: this.question, durationMs: Math.round(durationMs), atMs: this.recordingStart === null ? null : Math.max(0, Math.round(began - this.recordingStart)) });
   }
 
   async flush() {
@@ -200,6 +209,7 @@ export class Proctor {
     this.destroyed = true;
     clearTimeout(this.timer);
     clearInterval(this.flushTimer);
+    document.removeEventListener('fullscreenchange', this.onFullscreenChange);
     document.removeEventListener('visibilitychange', this.onFocusChange);
     window.removeEventListener('blur', this.onFocusChange);
     window.removeEventListener('focus', this.onFocusChange);

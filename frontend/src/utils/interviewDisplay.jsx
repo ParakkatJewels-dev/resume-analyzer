@@ -18,7 +18,8 @@ const INTEGRITY = {
 export const EVENT_LABEL = {
   tab_hidden: 'Left the page', window_blur: 'Switched window',
   looking_away: 'Looked away', no_face: 'Face not visible', multiple_faces: 'Another face in view',
-  camera_lost: 'Camera interrupted', mic_lost: 'Microphone interrupted', tracking_unavailable: 'Eye tracking unavailable', new_link: 'Continued with a new link',
+  camera_lost: 'Camera interrupted', mic_lost: 'Microphone interrupted', tracking_unavailable: 'Eye tracking unavailable', new_link: 'Continued with a new link', left_fullscreen: 'Left full screen', other_voice: 'Another voice?', device_seen: 'Phone or notes?', reading: 'Reading aloud?',
+  replaced: 'New question given after an interruption',
 };
 
 const Pill = ({ meta, title }) => (

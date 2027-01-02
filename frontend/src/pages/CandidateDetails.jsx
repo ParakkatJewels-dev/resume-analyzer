@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import api from '../services/api';
 import safeUrl from '../utils/safeUrl';
+import CandidateLinks from '../components/CandidateLinks';
 import VideoInterviewCard from '../components/VideoInterviewCard';
 import { useAuth } from '../context/AuthContext';
 import { useLiveRefresh } from '../hooks/useLiveRefresh';
@@ -891,6 +892,7 @@ const CandidateDetails = () => {
                     <p className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-start gap-2">
                       <span className="flex-shrink-0 w-5 h-5 rounded-full bg-brand-500/10 text-brand-600 dark:text-brand-400 text-[10px] font-bold flex items-center justify-center mt-0.5">Q</span>
                       <span className="flex-1 mt-0.5">{qa.question}</span>
+                      {qa.mustHave && <span className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] ${qa.met ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400' : 'bg-amber-500/15 text-amber-800 dark:text-amber-300'}`}>{qa.met ? 'Matches' : 'Does not match'}</span>}
                     </p>
                     <div className="text-xs text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-950 p-3 rounded-lg border border-slate-200/50 dark:border-darkBorder/40 leading-relaxed whitespace-pre-line flex items-start gap-2">
                       <span className="flex-shrink-0 w-5 h-5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold flex items-center justify-center mt-0.5">A</span>
@@ -1082,6 +1084,8 @@ const CandidateDetails = () => {
             </div>
 
           </div>
+
+          {canManage && <CandidateLinks candidate={candidate} onMessage={flash} />}
 
           <VideoInterviewCard candidate={candidate} canManage={canManage} onMessage={flash} />
 

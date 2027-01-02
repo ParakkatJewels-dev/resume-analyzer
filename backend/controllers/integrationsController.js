@@ -187,3 +187,22 @@ exports.importLeads = async (req, res) => {
 // Local helper so the message can distinguish "no sends because unconfigured".
 const WhatsAppConfigured = (settings) =>
   Boolean(settings && settings.whatsappAccessToken && settings.whatsappPhoneNumberId && settings.whatsappTemplateName);
+
+// PUT /api/integrations/reminders   { enabled, hours }
+// Switching on starts from now: nobody messaged earlier gets a reminder.
+exports.setReminders = async (req, res) => {
+  try {
+    const hours = Math.min(96, Math.max(6, parseInt(req.body.hours, 10) || 24));
+    const current = await SettingsRepo.get();
+    const enabled = req.body.enabled === true;
+    await SettingsRepo.update({
+      reminderHours: hours,
+      remindersEnabledAt: enabled ? current.remindersEnabledAt || new Date().toISOString() : null,
+    }, req.user.id);
+    AuditRepo.log(req.user, 'reminders.update', { entityType: 'settings', summary: enabled ? `WhatsApp reminders on, after ${hours} hours` : 'WhatsApp reminders off' });
+    return res.json({ success: true, message: enabled ? 'Reminders are on.' : 'Reminders are off.' });
+  } catch (err) {
+    console.error('Reminder settings failed:', err.message);
+    return res.status(500).json({ success: false, message: 'Could not save. Please try again.' });
+  }
+};

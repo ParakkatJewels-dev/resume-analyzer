@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import ReminderSettings from './ReminderSettings';
 import api, { API_ORIGIN } from '../services/api';
 import {
   Loader2, Plug, CheckCircle2, AlertCircle, RefreshCw, Save, Link2, MessageCircle,
@@ -207,6 +208,8 @@ const IntegrationsPanel = () => {
           </button>
         </div>
       </div>
+
+      {cfg && <ReminderSettings enabled={cfg.remindersEnabled} hours={cfg.reminderHours} onSaved={load} />}
 
       {/* WhatsApp */}
       <div className="p-4 bg-white dark:bg-darkCard border border-slate-200/60 dark:border-darkBorder rounded-2xl shadow-premium dark:shadow-premium-dark">

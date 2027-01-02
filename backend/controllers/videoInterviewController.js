@@ -6,7 +6,7 @@ const AuditRepo = require('../models/auditRepo');
 const Storage = require('../services/interviewStorage');
 const Interviews = require('../services/videoInterviewService');
 const NotificationRepo = require('../models/notificationRepo');
-const { tokenId, isCurrentToken, summarizeIntegrity, EVENT_TYPES } = require('../utils/interviewRules');
+const { tokenId, isCurrentToken, summarizeIntegrity, EVENT_TYPES, SERVER_EVENTS } = require('../utils/interviewRules');
 
 const LATE_GRACE_MS = 15000;             // network delay between the clock and the request
 const UPLOAD_WINDOW_MS = 60 * 60 * 1000; // a slow phone may need a while to upload
@@ -55,6 +55,8 @@ const requireActive = (req) => {
   if (!row.consent_at) throw httpError(403, 'Please agree to the recording first.');
 };
 
+const secondsFor = (row, index) => Number(row.config.seconds?.[index]) || row.config.answerSeconds;
+
 const questionIndex = (req) => {
   const index = Number(req.params.index);
   if (!Number.isInteger(index) || index !== req.interview.current_question || index >= req.interview.questions.length) {
@@ -76,7 +78,11 @@ exports.getPublic = handler(async (req, res) => {
     questionCount: row.questions.length,
     currentQuestion: row.current_question,
     prepSeconds: row.config.prepSeconds,
-    answerSeconds: row.config.answerSeconds,
+    language: row.config.language || 'en',
+    interviewer: row.config.interviewer === true,
+    checksRecording: row.config.checkRecording === true,
+    answerSeconds: Math.max(0, ...row.questions.map((_, i) => secondsFor(row, i))),
+    totalSeconds: row.questions.reduce((sum, _, i) => sum + row.config.prepSeconds + secondsFor(row, i), 0),
     expiresAt: row.expires_at,
   });
 });
@@ -128,8 +134,22 @@ exports.requestLink = handler(async (req, res) => {
 exports.startQuestion = handler(async (req, res) => {
   requireActive(req);
   const index = questionIndex(req);
-  const answer = await Repo.startAnswer(req.interview.id, index);
-  ok(res, { question: req.interview.questions[index], elapsedMs: Math.max(0, Date.now() - new Date(answer.started_at)) });
+  // The follow-up is written before the clock starts, so the wait costs no time.
+  const row = await Interviews.prepareFollowUp(req.interview);
+  const answer = await Repo.startAnswer(row.id, index);
+  ok(res, { question: row.questions[index], translation: row.config.translations?.[index] || '', elapsedMs: Math.max(0, Date.now() - new Date(answer.started_at)), answerSeconds: secondsFor(row, index) });
+});
+
+// POST /api/public/interview/:token/questions/:index/replace   { seen }
+// The answer was cut off by a call or another app: ask something else instead.
+exports.replaceQuestion = handler(async (req, res) => {
+  requireActive(req);
+  const index = questionIndex(req);
+  const answer = await Repo.findAnswer(req.interview.id, index);
+  if (answer?.recorded_at) throw httpError(409, 'This answer has already been recorded.');
+  const row = await Interviews.replaceQuestion(req.interview, index, Number(req.body.seen));
+  if (!row) throw httpError(409, 'No other question is available.');
+  ok(res, { replaced: row.config.replaced.length });
 });
 
 // POST /api/public/interview/:token/questions/:index/upload   { mimeType, durationMs }
@@ -143,7 +163,7 @@ exports.createUpload = handler(async (req, res) => {
   const answer = await Repo.findAnswer(row.id, index);
   if (!answer) throw httpError(409, 'Start the question first.');
 
-  const limitMs = (row.config.prepSeconds + row.config.answerSeconds) * 1000;
+  const limitMs = (row.config.prepSeconds + secondsFor(row, index)) * 1000;
   const elapsed = Date.now() - new Date(answer.started_at);
   // A retried upload keeps the time of the first attempt.
   const recordedAt = answer.recorded_at || new Date().toISOString();
@@ -185,12 +205,13 @@ exports.recordEvents = handler(async (req, res) => {
   const row = req.interview;
   if (row.status !== 'in_progress' || !isOwnSession(req)) return ok(res, { stored: 0 });
   const events = (Array.isArray(req.body.events) ? req.body.events : []).slice(0, 50)
-    .filter((e) => EVENT_TYPES.has(e?.type) && e.type !== 'new_link')
+    .filter((e) => EVENT_TYPES.has(e?.type) && !SERVER_EVENTS.has(e.type))
     .map((e) => ({
       interview_id: row.id,
       question_index: Math.min(Math.max(0, parseInt(e.question, 10) || 0), row.questions.length - 1),
       type: e.type,
       duration_ms: Math.min(Math.max(0, parseInt(e.durationMs, 10) || 0), 10 * 60 * 1000),
+      at_ms: Number.isInteger(e.atMs) && e.atMs >= 0 ? Math.min(e.atMs, 10 * 60 * 1000) : null,
     }));
   if (events.length && (await Repo.countEvents(row.id)) < MAX_EVENTS) await Repo.addEvents(events);
   return ok(res, { stored: events.length });
@@ -251,8 +272,9 @@ exports.get = handler(async (req, res) => {
       const mark = row.evaluation?.answers?.find((m) => m.index === index);
       return {
         index, question, videoUrl: videos[index], transcript: a?.transcript || '',
-        durationMs: a?.duration_ms || 0, late: Boolean(a?.late), score: mark?.score ?? null, marks: mark?.marks || null, feedback: mark?.feedback || '',
-        events: events.filter((e) => e.question_index === index).map((e) => ({ type: e.type, durationMs: e.duration_ms, at: e.occurred_at })),
+        durationMs: a?.duration_ms || 0, late: Boolean(a?.late), score: mark?.score ?? null, marks: mark?.marks || null, points: mark?.points || [],
+        replaced: (row.config.replaced || []).filter((r) => r.index === index).map((r) => r.question), feedback: mark?.feedback || '',
+        events: events.filter((e) => e.question_index === index).map((e) => ({ type: e.type, durationMs: e.duration_ms, at: e.occurred_at, atMs: e.at_ms ?? null })),
       };
     }),
   });

@@ -1,5 +1,6 @@
 const { getClient } = require('../config/supabase');
 
+const { publicMustHaves } = require('../utils/mustHaves');
 const { normalizeConfig } = require('../utils/interviewRules');
 
 const TABLE = 'jobs';
@@ -346,6 +347,7 @@ const JobRepo = {
       employmentType: j.employmentType,
       location: j.location,
       screeningQuestions: j.screeningQuestions,
+      mustHaves: publicMustHaves(j.interviewConfig.mustHaves),
       quiz: publicQuiz(j.quiz),
       createdAt: j.createdAt,
     };

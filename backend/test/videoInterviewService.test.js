@@ -29,7 +29,7 @@ beforeEach(() => {
   mock.method(JobRepo, 'findById', async () => job);
   mock.method(CandidateRepo, 'findByIdApi', async () => candidate);
   mock.method(CandidateRepo, 'listByContact', async () => []);
-  mock.method(Ai, 'buildQuestions', async () => ['Q1', 'Q2']);
+  mock.method(Ai, 'buildQuestions', async () => ({ questions: [{ text: 'Q1', points: 'p1', seconds: 60 }, { text: 'Q2', points: '', seconds: 0 }], spares: [{ text: 'S1', points: 'sp', seconds: 0 }] }));
   mock.method(console, 'error', () => {});
 });
 afterEach(() => mock.restoreAll());
@@ -51,6 +51,31 @@ test('an invite counts as sent when either channel works', async () => {
   assert.equal(updates.at(-1).status, 'invited');
   assert.deepEqual(updates.at(-1).invite_channels, ['email']);
   assert.equal(updates.at(-1).last_error, null);
+  const frozen = updates.find((u) => u.questions);
+  assert.deepEqual([frozen.questions, frozen.config.guides, frozen.config.seconds, frozen.config.spares.length], [['Q1', 'Q2', 'Please tell us more about one thing you said today.'], ['p1', '', ''], [60, 0, 0], 1]);
+  assert.equal(frozen.config.followUpIndex, 2);
+});
+
+test('an interrupted question is dropped and the next spare asked, once per spare', async () => {
+  const removed = mock.method(Repo, 'removeUnfinishedAnswer', async () => {});
+  const events = mock.method(Repo, 'addEvents', async () => {});
+  const row = { ...queued, status: 'in_progress', current_question: 1, updated_at: 'v1', questions: ['Q1', 'Q2'], config: { guides: ['a', 'b'], seconds: [60, 60], spares: [{ text: 'S1', points: 'sp', seconds: 0 }], replaced: [] } };
+  const update = mock.method(Repo, 'update', async (id, patch) => ({ ...row, ...patch }));
+  const after = await Interviews.replaceQuestion(row, 1, 0);
+  assert.deepEqual([after.questions, after.config.guides, after.config.seconds, after.config.spares], [['Q1', 'S1'], ['a', 'sp'], [60, 0], []]);
+  assert.deepEqual(after.config.replaced, [{ index: 1, question: 'Q2' }]); // staff can still see it
+  assert.deepEqual(update.mock.calls[0].arguments[2], { status: 'in_progress', current_question: 1, updated_at: 'v1' });
+  assert.deepEqual([removed.mock.callCount(), events.mock.calls[0].arguments[0][0].type], [1, 'replaced']);
+
+  assert.equal(await Interviews.replaceQuestion(after, 1, 0), after); // the reply was lost: same answer, no spare used
+  assert.equal(update.mock.callCount(), 1);
+  assert.equal(await Interviews.replaceQuestion(after, 1, 1), null); // none left
+  assert.equal(await Interviews.replaceQuestion({ ...row, config: {} }, 1, 0), null); // offered before this existed
+  assert.equal(await Interviews.replaceQuestion(row, 1, NaN), null);
+  update.mock.mockImplementation(async () => null); // changed meanwhile
+  const before = removed.mock.callCount();
+  assert.equal(await Interviews.replaceQuestion(row, 1, 0), null);
+  assert.equal(removed.mock.callCount(), before);
 });
 
 test('an invite is retried, then left for the recruiter to share by hand', async () => {
@@ -148,10 +173,10 @@ test('a lost answer is explained to staff and kept away from the AI', async () =
   mock.method(Repo, 'update', async (_, patch) => { saved.push(patch); return patch; });
   mock.method(require('../models/settingsRepo'), 'get', async () => ({}));
   mock.method(require('../models/jobRepo'), 'findById', async () => ({ title: 'Synthetic', requiredSkills: [], interviewConfig: { scoring: { relevance: 5, evidence: 5, knowledge: 0, clarity: 0, notes: 'Mentions a refund' } } }));
-  mock.method(Repo, 'listAnswers', async () => [{ question_index: 0, transcript: 'spoke', video_path: 'a' }, { question_index: 1, transcript: null, video_path: null }]);
+  mock.method(Repo, 'listAnswers', async () => [{ question_index: 0, transcript: 'I greet every customer politely', video_path: 'a' }, { question_index: 1, transcript: null, video_path: null }]);
   mock.method(Repo, 'listEvents', async () => [{ type: 'mic_lost', question_index: 1, duration_ms: 0 }]);
   mock.method(Ai, 'transcriptionTarget', () => ({}));
-  const ai = mock.method(AIService, 'completeJson', async () => ({ answers: [{ index: 0, marks: { relevance: 90, evidence: 50, knowledge: 50, clarity: 50 } }], summary: 's' }));
+  const ai = mock.method(AIService, 'completeJson', async () => ({ answers: [{ index: 0, points: [{ point: 'Greets', met: 'yes', quote: 'greet every customer' }], marks: { relevance: 90, evidence: 50, knowledge: 50, clarity: 50 } }], summary: 's' }));
   await Interviews.handleEvaluation({ ...queued, status: 'submitted', questions: ['First one?', 'Second one?'] });
   const done = saved.at(-1);
   assert.deepEqual([done.status, done.score, done.evaluation.answers[1].score], ['completed', 70, null]);
@@ -177,4 +202,74 @@ test('a recording of a few bytes is a lost answer: never sent to the AI, never a
   assert.equal(transcribe.mock.callCount(), 0);
   assert.deepEqual([saved.at(-1).status, saved.at(-1).score], ['completed', null]);
   assert.match(saved.at(-1).last_error, /Question 1 could not be recorded/);
+});
+
+const ML = 'ഒരു ചോദ്യം';
+const inviteWith = async (interviewConfig, translate) => {
+  mock.restoreAll();
+  const saved = [];
+  mock.method(console, 'error', () => {});
+  mock.method(Repo, 'update', async (_, patch) => { saved.push(patch); return patch; });
+  mock.method(require('../models/settingsRepo'), 'get', async () => ({}));
+  mock.method(require('../models/jobRepo'), 'findById', async () => ({ title: 'Synthetic', interviewConfig }));
+  mock.method(require('../models/candidateRepo'), 'findByIdApi', async () => ({ _id: 'c', name: 'Synthetic' }));
+  mock.method(require('../services/contactGuard'), 'review', async () => ['unchecked']); // nothing can be sent
+  mock.method(Ai, 'buildQuestions', async () => ({ questions: ['A?', 'B?'].map((text) => ({ text, points: '', seconds: 0 })), spares: [{ text: 'S?', points: '', seconds: 0 }] }));
+  mock.method(Ai, 'translateQuestions', translate);
+  await Interviews.handleInvite({ ...queued, questions: [], config: {} });
+  return saved.find((u) => u.questions);
+};
+
+test('questions are translated with their spares, and stay in English when that fails', async () => {
+  const done = await inviteWith({ language: 'choice' }, async (_, texts) => texts.map((t) => `${ML} ${t}`));
+  assert.deepEqual(done.config.translations.slice(0, 2), [`${ML} A?`, `${ML} B?`]);
+  assert.equal(done.config.spares[0].translation, `${ML} S?`);
+  assert.equal(done.config.translations.length, done.questions.length);
+  for (const broken of [async () => null, async () => { throw new Error('down'); }]) {
+    const plain = await inviteWith({ language: 'ml' }, broken);
+    assert.deepEqual([plain.config.language, plain.config.translations, plain.questions.length], ['en', [], 3]);
+  }
+  const off = await inviteWith({ followUp: false }, async () => assert.fail('English needs no translation'));
+  assert.deepEqual([off.questions, off.config.followUpIndex], [['A?', 'B?'], null]);
+});
+
+const followUpRow = { ...queued, status: 'in_progress', current_question: 2, updated_at: 'v1', questions: ['A?', 'B?', 'Standard?'], config: { followUpIndex: 2, language: 'choice', guides: ['a', 'b', ''], translations: ['1', '2', '3'], checkRecording: true } };
+const followUpWorld = ({ written, existing = null } = {}) => {
+  mock.restoreAll();
+  mock.method(console, 'error', () => {});
+  const world = { events: [], transcripts: [] };
+  mock.method(require('../models/settingsRepo'), 'get', async () => ({}));
+  mock.method(require('../models/jobRepo'), 'findById', async () => ({ title: 'Synthetic' }));
+  mock.method(Repo, 'findAnswer', async () => existing);
+  mock.method(Repo, 'listAnswers', async () => [[0, 9000], [1, 30000]].map(([i, ms]) => ({ question_index: i, duration_ms: ms, video_path: `v${i}`, completed_at: 'x', transcript: null })));
+  mock.method(Repo, 'updateAnswer', async (_, i, patch) => { world.transcripts.push([i, patch.transcript]); });
+  mock.method(Repo, 'addEvents', async (rows) => { world.events.push(...rows); });
+  mock.method(Repo, 'update', async (_, patch, where) => { world.where = where; return { ...followUpRow, ...patch }; });
+  mock.method(Storage, 'download', async () => ({ buffer: Buffer.alloc(2000), mime: 'video/webm' }));
+  mock.method(Ai, 'transcriptionTarget', () => ({}));
+  mock.method(Ai, 'transcribe', async (_, { signs }) => { signs.push({ type: 'other_voice', atMs: 4000 }); return 'I sold rings'; });
+  world.write = mock.method(Ai, 'writeFollowUp', written || (async () => ({ text: 'Which ring sold best?', translation: ML, points: 'names one' })));
+  return world;
+};
+
+test('the last question is written from the longest answer, and what was noticed is kept', async () => {
+  const world = followUpWorld();
+  const row = await Interviews.prepareFollowUp(followUpRow);
+  assert.deepEqual([row.questions[2], row.config.translations[2], row.config.guides], ['Which ring sold best?', ML, ['a', 'b', 'names one']]);
+  assert.deepEqual(world.transcripts, [[1, 'I sold rings']]); // saved, so scoring does not pay for it again
+  assert.deepEqual([world.events[0].type, world.events[0].at_ms, world.events[0].question_index], ['other_voice', 4000, 1]);
+  assert.deepEqual(world.where, { status: 'in_progress', current_question: 2, updated_at: 'v1' });
+});
+
+test('without a follow-up the standard question is asked; one that was shown never changes', async () => {
+  for (const written of [async () => null, async () => { throw new Error('down'); }]) {
+    followUpWorld({ written });
+    assert.equal((await Interviews.prepareFollowUp(followUpRow)).questions[2], 'Standard?');
+  }
+  const world = followUpWorld({ existing: { started_at: 'x' } });
+  assert.equal(await Interviews.prepareFollowUp(followUpRow), followUpRow);
+  const dropped = { ...followUpRow, config: { ...followUpRow.config, replaced: [{ index: 2 }] } };
+  assert.equal(await Interviews.prepareFollowUp(dropped), dropped);
+  assert.equal(await Interviews.prepareFollowUp({ ...followUpRow, current_question: 1 }).then((r) => r.questions[2]), 'Standard?');
+  assert.equal(world.write.mock.callCount(), 0);
 });

@@ -107,7 +107,7 @@ test('every scheduled path has a task', () => {
   const { crons } = require('../vercel.json');
   const source = require('node:fs').readFileSync(require.resolve('../routes/cronRoutes'), 'utf8');
   for (const { path } of crons) assert.match(source, new RegExp(`\\n  ${path.split('/').pop()}: \\(\\) =>`));
-  assert.equal(crons.length, 5);
+  assert.equal(crons.length, 6);
 });
 
 test('an interview pass sends invites, scores and tidies up, and reports a failed part', async (t) => {

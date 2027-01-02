@@ -59,6 +59,8 @@ const sanitizeSettings = (settings, isAdmin) => {
     whatsappAppSecretMasked: mask(waSecret),
     whatsappInterviewTemplateName: settings.whatsappInterviewTemplateName || '',
     googleServiceAccountEmail: serviceAccountEmail(settings.googleServiceAccount),
+    remindersEnabled: !!settings.remindersEnabledAt,
+    reminderHours: settings.reminderHours || 24,
     transcriptionKeyMasked: mask(settings.transcriptionApiKey),
     // Scoring needs speech-to-text, from this key or the main AI key.
     transcriptionReady: !!transcriptionTarget(settings),

@@ -1,5 +1,6 @@
 import React, { useRef, useState, useEffect } from 'react';
 import { useParams, Link } from 'react-router-dom';
+import MustHaveQuestions, { mustHavePayload, mustHavesDone } from '../components/MustHaveQuestions';
 import api from '../services/api';
 import portalApi from '../services/portalApi';
 import usePageTitle from '../hooks/usePageTitle';
@@ -36,6 +37,7 @@ const CareerApply = () => {
   const [skillsExpanded, setSkillsExpanded] = useState(false);
   const [currentStep, setCurrentStep] = useState(1);
   const [form, setForm] = useState({ name: '', email: '', phone: '', currentLocation: '', salaryExpectation: '' });
+  const [required, setRequired] = useState({}); // answers to the must-have questions
   const [answers, setAnswers] = useState([]); // [{question, answer}]
   const [file, setFile] = useState(null);
   const [enterDetailsManually, setEnterDetailsManually] = useState(false);
@@ -303,6 +305,7 @@ const CareerApply = () => {
     } else if (!file && !(usePrimaryResume && hasPrimaryResume)) {
       return { message: 'Please attach your résumé.' };
     }
+    if (!mustHavesDone(job.mustHaves || [], required)) return { message: 'Please answer all the questions about the job.' };
     const blank = answers.findIndex((a) => !a.answer.trim());
     if (blank !== -1) return { message: `Please answer all screening questions — question ${blank + 1} is unanswered.` };
     return null;
@@ -379,6 +382,7 @@ const CareerApply = () => {
     fd.append('phone', form.phone);
     fd.append('currentLocation', form.currentLocation);
     fd.append('salaryExpectation', form.salaryExpectation);
+    fd.append('mustHaves', mustHavePayload(job.mustHaves || [], required));
     fd.append('screeningAnswers', JSON.stringify(answers.filter((a) => a.answer.trim())));
 
     if (hasQuiz) {
@@ -861,6 +865,11 @@ const CareerApply = () => {
                           )}
                         </div>
 
+                        {job.mustHaves?.length > 0 && (
+                          <div className="pt-4 border-t luxury-border-thin">
+                            <MustHaveQuestions questions={job.mustHaves} answers={required} onChange={(q, a) => setRequired((r) => ({ ...r, [q]: a }))} />
+                          </div>
+                        )}
                         {/* Screening questions */}
                         {answers.length > 0 && (
                           <div className="space-y-4 pt-4 border-t luxury-border-thin">

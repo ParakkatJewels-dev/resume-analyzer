@@ -71,5 +71,13 @@ const validateResumeContent = (req, res, next) => {
   next();
 };
 
+// A short voice note from the job form. What it really contains is checked before use.
+const voice = multer({
+  storage,
+  limits: { fileSize: 4 * 1024 * 1024, files: 1, fields: 5 },
+  fileFilter: (req, file, cb) => (/^(audio|video)\/(webm|mp4)/.test(file.mimetype || '') ? cb(null, true) : cb(new Error('Unsupported file type. Please record again or type it.'), false)),
+}).single('audio');
+
 upload.validateResumeContent = validateResumeContent;
+upload.voice = voice;
 module.exports = upload;

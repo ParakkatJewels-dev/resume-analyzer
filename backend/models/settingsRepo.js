@@ -46,6 +46,8 @@ const toApi = (row) =>
     whatsappInterviewTemplateName: row.whatsapp_interview_template_name || '',
     googleServiceAccount: decrypt(row.google_service_account),
     transcriptionApiKey: decrypt(row.transcription_api_key),
+    remindersEnabledAt: row.reminders_enabled_at || null,
+    reminderHours: row.reminder_hours || 24,
     updatedBy: row.updated_by,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -110,6 +112,8 @@ const SettingsRepo = {
     if (patch.whatsappInterviewTemplateName !== undefined) row.whatsapp_interview_template_name = String(patch.whatsappInterviewTemplateName || '').trim();
     if (patch.googleServiceAccount !== undefined) row.google_service_account = encrypt(patch.googleServiceAccount);
     if (patch.transcriptionApiKey !== undefined) row.transcription_api_key = encrypt(patch.transcriptionApiKey);
+    if (patch.remindersEnabledAt !== undefined) row.reminders_enabled_at = patch.remindersEnabledAt;
+    if (patch.reminderHours !== undefined) row.reminder_hours = patch.reminderHours;
     if (userId) row.updated_by = userId;
 
     const { data, error } = await getClient()

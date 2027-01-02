@@ -272,6 +272,8 @@ const Compare = () => {
                 ))}
               </tr>
 
+              <InterviewRows candidates={candidates} />
+
               {/* Recommendation */}
               <tr className="hover:bg-slate-50/30 dark:hover:bg-slate-800/10 transition">
                 <td className="sticky left-0 bg-slate-50 dark:bg-[#1a1a1a] z-10 py-2.5 px-4 font-bold text-slate-700 dark:text-slate-300 border-r border-slate-200/40 dark:border-darkBorder/20 shadow-[2px_0_5px_rgba(0,0,0,0.04)]">
@@ -444,6 +446,52 @@ const Compare = () => {
       </div>
 
     </div>
+  );
+};
+
+const headCls = 'sticky left-0 bg-slate-50 dark:bg-[#1a1a1a] z-10 py-2.5 px-4 font-bold text-slate-700 dark:text-slate-300 border-r border-slate-200/40 dark:border-darkBorder/20';
+const cellCls = 'py-2.5 px-4 align-top border-r border-slate-200/40 dark:border-darkBorder/20 last:border-r-0 text-slate-600 dark:text-slate-300';
+
+// The video interview, side by side: score, trust, reasons and each best answer.
+const InterviewRows = ({ candidates }) => {
+  const [found, setFound] = useState({});
+  const ids = candidates.map((c) => c._id).join(',');
+  useEffect(() => {
+    let current = true;
+    Promise.all(ids.split(',').slice(0, 6).map(async (id) => {
+      try {
+        const list = (await api.get('/interviews', { params: { candidateId: id } })).data.data;
+        return [id, list.length ? (await api.get(`/interviews/${list[0]._id}`)).data.data : null];
+      } catch { return [id, undefined]; }
+    })).then((all) => current && setFound(Object.fromEntries(all)));
+    return () => { current = false; };
+  }, [ids]);
+  const rows = [
+    ['Interview score', (v) => <Link to={`/interviews/${v._id}`} className="font-bold text-sm text-brand-600 dark:text-brand-400">{v.score ?? 'Not scored yet'}</Link>],
+    ['Trust rating', (v) => (v.startedAt ? `${v.integrity.trust} / 100` : 'Not started')],
+    ['Interview summary', (v) => v.evaluation?.summary || '—'],
+    ['Warnings', (v) => (v.startedAt && v.integrity.reasons.length ? <ul className="list-disc pl-4 space-y-1">{v.integrity.reasons.map((r) => <li key={r.text}>{r.text}</li>)}</ul> : 'None')],
+    ['Best answer', (v) => {
+      const best = v.answers.filter((a) => a.videoUrl).sort((a, b) => (b.score ?? -1) - (a.score ?? -1))[0];
+      return best ? <><video controls playsInline preload="none" src={best.videoUrl} className="w-full max-w-64 aspect-[4/3] bg-black rounded-lg" /><p className="mt-1">{best.question}</p></> : '—';
+    }],
+  ];
+  return (
+    <>
+      {rows.map(([label, show]) => (
+        <tr key={label}>
+          <td className={headCls}>{label}</td>
+          {candidates.map((c) => <td key={c._id} className={cellCls}>{found[c._id] ? show(found[c._id]) : found[c._id] === null ? 'No interview' : c._id in found ? 'Could not load' : '…'}</td>)}
+        </tr>
+      ))}
+      <tr>
+        <td className={headCls}>Must-have checks</td>
+        {candidates.map((c) => {
+          const checks = (c.screeningAnswers || []).filter((a) => a.mustHave);
+          return <td key={c._id} className={cellCls}>{checks.length ? <ul className="space-y-1">{checks.map((a) => <li key={a.question}><strong>{a.met ? 'Matches' : 'Does not match'}:</strong> {a.question} ({a.answer})</li>)}</ul> : 'Not asked'}</td>;
+        })}
+      </tr>
+    </>
   );
 };
 

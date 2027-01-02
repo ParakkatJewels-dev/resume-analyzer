@@ -435,7 +435,7 @@ class AIService {
    * posting from a hiring poster). Returns the parsed JSON object or throws a
    * classified error.
    */
-  static async completeJson(systemPrompt, userPrompt, aiConfig = {}) {
+  static async completeJson(systemPrompt, userPrompt, aiConfig = {}, { maxTokens = 2000 } = {}) {
     const { apiKey, provider } = this.resolveKeyProvider(aiConfig);
     const model = this.resolveModel(provider, aiConfig.model);
     try {
@@ -465,7 +465,7 @@ class AIService {
               { role: 'user', content: userPrompt },
             ],
             temperature: 0.1,
-            max_tokens: 2000,
+            max_tokens: maxTokens,
           },
           { headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json', Accept: 'application/json' } }
         );
@@ -475,7 +475,7 @@ class AIService {
           'https://api.anthropic.com/v1/messages',
           {
             model,
-            max_tokens: 2000,
+            max_tokens: maxTokens,
             system: systemPrompt + '\nRespond ONLY with the JSON object. Do not include markdown codeblocks.',
             messages: [{ role: 'user', content: userPrompt }],
           },
