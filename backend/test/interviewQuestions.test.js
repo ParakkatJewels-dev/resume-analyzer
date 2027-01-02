@@ -82,6 +82,9 @@ test('a follow-up must be short, and translated when the interview needs it', as
   assert.equal((await writeFollowUp({}, job, input)).text, 'Which ring sold best?');
   assert.match(ai.mock.calls[0].arguments[1], /\[filtered\]/);
   assert.equal(await writeFollowUp({}, job, { ...input, language: 'ml' }), null);
+  const reminder = 'You said you always explain the making charge before the price. What do you say when the customer still wants a discount?';
+  ai.mock.mockImplementation(async () => ({ text: reminder }));
+  assert.equal((await writeFollowUp({}, job, input)).text, reminder);
   ai.mock.mockImplementation(async () => ({ text: LONG }));
   assert.equal(await writeFollowUp({}, job, input), null);
 });

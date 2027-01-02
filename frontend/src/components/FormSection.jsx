@@ -11,7 +11,7 @@ const FormSection = ({ id, icon: Icon, color, title, purpose, summary, need, bus
       <span className="flex-1 min-w-0">
         <span className="block text-base font-bold text-slate-800 dark:text-slate-100">{title}</span>
         <span className="block text-sm text-slate-600 dark:text-slate-400">{purpose}</span>
-        {summary && <span className="block text-sm font-medium text-slate-800 dark:text-slate-200 mt-0.5 line-clamp-2 group-open:hidden">{summary}</span>}
+        {summary && <span className="text-sm font-medium text-slate-800 dark:text-slate-200 mt-0.5 line-clamp-2 group-open:hidden">{summary}</span>}
       </span>
       {busy ? <span role="status" className="text-sm text-slate-600 dark:text-slate-400">{busy}</span>
         : need ? <span className="flex items-center gap-1.5 text-sm font-semibold text-amber-800 dark:text-amber-300"><AlertCircle size={16} aria-hidden="true" /> {need}</span>
